@@ -43,22 +43,27 @@ export function kindLabel(kind: ProjectView["agents"][number]["kind"]): string {
   return KIND_LABEL[kind];
 }
 
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
 export function formatWhen(iso: string): string {
-  return new Intl.DateTimeFormat("en-GB", {
-    day: "numeric",
-    month: "short",
-    hour: "2-digit",
-    minute: "2-digit",
-    timeZone: "UTC",
-    hourCycle: "h23",
-  }).format(new Date(iso));
+  const date = new Date(iso);
+  const hour = String(date.getUTCHours()).padStart(2, "0");
+  const minute = String(date.getUTCMinutes()).padStart(2, "0");
+  return `${date.getUTCDate()} ${MONTHS[date.getUTCMonth()]}, ${hour}:${minute}`;
 }
 
 export function eventDetail(payload: { [key: string]: unknown } | undefined): string {
   if (!payload) return "";
+  if (typeof payload.step === "string") {
+    const detail = typeof payload.detail === "string" && payload.detail ? ` — ${payload.detail}` : "";
+    return `${payload.step}${detail}`;
+  }
   if (typeof payload.text === "string") return payload.text;
   if (typeof payload.title === "string") return payload.title;
-  const parts = Object.entries(payload).map(([key, value]) => `${key}: ${String(value)}`);
+  if (typeof payload.answer === "string") return payload.answer;
+  const parts = Object.entries(payload)
+    .filter(([key]) => key !== "plan_step")
+    .map(([key, value]) => (Array.isArray(value) ? value.join(", ") : `${key}: ${String(value)}`));
   return parts.join(" · ");
 }
 

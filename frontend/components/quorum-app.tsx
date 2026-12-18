@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { usePathname, useRouter } from "next/navigation";
+import type { Board, BoardTask } from "@/lib/board";
 import data from "@/lib/quorum-data.json";
 import { QuorumMobile } from "@/components/quorum-mobile";
 import { QuorumExtra } from "@/components/quorum-extra";
@@ -26,6 +27,195 @@ type DesignData = {
 };
 
 const design = data as DesignData;
+
+let liveBoard: Board | null = null;
+
+const PERSON_COLOR: Record<string, string> = {
+  Lena: "#1E4954",
+  Tom: "#5B6B82",
+  Sara: "#8A6A4F",
+};
+
+const STATUS_CHIP: Record<BoardTask["st"], [string, string, string]> = {
+  up_next: ["#EEEEF0", "#48484A", "Up next"],
+  in_progress: ["#DEE3E2", "#1E4954", "In progress"],
+  needs_input: ["#F3E9D6", "#7A4E12", "Needs input"],
+  done: ["#C3CDC6", "#2F5A3D", "Done"],
+};
+
+function questionFields(board: Board) {
+  const question = board.question;
+  return {
+    questionText: question?.text ?? "No open question.",
+    questionMeta: question
+      ? `${question.asker} asks ${question.askedOf} · ${question.taskTitle}`
+      : "No open question",
+    taskTitle: question?.taskTitle ?? board.projectName,
+    taskMeta: question ? `${question.askedOf} with ${question.asker}` : "",
+    clientRequest: board.clientRequest,
+    options: (question?.options ?? []).map((label, index) => ({
+      label,
+      style: index === 0 ? "background:#1A1C21;color:#fff" : "background:#EAEAEC;color:#1A1C21",
+    })),
+    open: Boolean(question),
+    showQ: Boolean(question),
+    answered: !question,
+    totalCount: board.total,
+    doneCount: board.done,
+    openCount: question ? 1 : 0,
+    openColor: question ? "#7A4E12" : "#1A1C21",
+  };
+}
+
+function taskCard(task: BoardTask) {
+  const chip = STATUS_CHIP[task.st];
+  return {
+    title: task.title,
+    person: task.person,
+    agent: task.agent,
+    initial: task.person[0] ?? "?",
+    color: PERSON_COLOR[task.person] ?? "#1E4954",
+    note: task.note,
+    noteBg: chip[0],
+    noteFg: chip[1],
+    shadow: task.st === "needs_input" ? "0 0 0 2px #C98A2B" : "0 1px 2px rgba(0,0,0,.06)",
+  };
+}
+
+function applyBoard(name: string, vals: Scope, board: Board | null): Scope {
+  if (!board) return vals;
+  const shared = questionFields(board);
+  if (name === "Main") {
+    const ping = (vals.team as { ping?: () => void }[] | undefined)?.[0]?.ping ?? (() => undefined);
+    return {
+      ...vals,
+      ...shared,
+      team: board.agents.map((agent) => {
+        const chip = STATUS_CHIP[agent.status];
+        return {
+          name: agent.owner,
+          initial: agent.owner[0] ?? "?",
+          color: PERSON_COLOR[agent.owner] ?? "#1E4954",
+          agent: agent.kind,
+          doing: agent.now,
+          bg: chip[0],
+          fg: chip[1],
+          status: chip[2],
+          ping,
+        };
+      }),
+      feed: board.events.map((event) => ({ t: event.time, text: event.text, c: event.color })),
+    };
+  }
+  if (name === "Projekt") {
+    const columns: [BoardTask["st"], string, string][] = [
+      ["up_next", "Up next", "#8A8F94"],
+      ["in_progress", "In progress", "#1E4954"],
+      ["needs_input", "Needs input", "#C98A2B"],
+      ["done", "Done", "#5E8A6B"],
+    ];
+    return {
+      ...vals,
+      ...shared,
+      cols: columns.map(([status, label, color]) => {
+        const tasks = board.tasks.filter((task) => task.st === status).map(taskCard);
+        return { label, color, tasks, n: tasks.length };
+      }),
+      agents: board.agents.map((agent) => ({
+        kind: agent.kind,
+        owner: agent.owner,
+        dot: agent.online ? "#5E8A6B" : "#C9CCCF",
+        task: agent.task,
+        now: agent.now,
+        seen: agent.seen,
+      })),
+    };
+  }
+  if (name === "Aufgabe") {
+    const focus = board.question
+      ? board.agents.find((agent) => agent.task === board.question?.taskTitle)
+      : board.agents.find((agent) => agent.task !== "No task");
+    return {
+      ...vals,
+      ...shared,
+      stLabel: board.question ? "Needs input" : "In progress",
+      stBg: board.question ? "#F3E9D6" : "#DEE3E2",
+      stFg: board.question ? "#7A4E12" : "#1E4954",
+      nowText: focus ? `${focus.kind}: “${focus.now}”` : "No agent is waiting.",
+      events: board.events.map((event) => {
+        const split = event.text.split(": ");
+        return {
+          t: event.time,
+          who: split.length > 1 ? split[0] : "Project",
+          text: split.length > 1 ? split.slice(1).join(": ") : event.text,
+          c: event.color,
+        };
+      }),
+    };
+  }
+  if (name === "Manager") {
+    const asked = String(vals.asked ?? "");
+    let intro = "The people and agents on this project:";
+    let rows = board.agents.map((agent) => ({
+      a: `${agent.owner} · ${agent.kind}`,
+      b: `${agent.task}. ${agent.now}`,
+      c: agent.online ? "#1E4954" : "#8A8F94",
+              href: "/projects/lindenhof",
+    }));
+    if (asked.startsWith("Where")) {
+      intro = board.question ? "One spot needs a person right now:" : "Nothing is waiting on a person.";
+      rows = [
+        ...(board.question
+          ? [{
+              a: `${board.question.taskTitle} (${board.question.askedOf}, ${board.question.asker})`,
+              b: board.question.text,
+              c: "#C98A2B",
+              href: "/tasks",
+            }]
+          : []),
+        ...board.tasks
+          .filter((task) => task.st === "up_next")
+          .map((task) => ({
+            a: task.title,
+            b: `${task.person} · ${task.agent}`,
+            c: "#8A8F94",
+              href: "/projects/lindenhof",
+          })),
+      ];
+    } else if (asked.startsWith("Tom")) {
+      const tom = board.agents.filter((agent) => agent.owner === "Tom");
+      intro = tom.length ? "Tom's agents:" : "Tom has no agent on this project.";
+      rows = tom.map((agent) => ({
+        a: agent.kind,
+        b: `${agent.online ? "Online" : "Offline"} · ${agent.task} · ${agent.now}`,
+        c: agent.online ? "#5E8A6B" : "#C9CCCF",
+              href: "/projects/lindenhof",
+      }));
+    } else if (asked.includes("status")) {
+      intro = `${board.projectName} for ${board.client}: ${board.done} of ${board.total} tasks done.`;
+      rows = [{ a: "Open project", b: board.clientRequest, c: "#1E4954", href: "/projects/lindenhof" }];
+    }
+    return { ...vals, ...shared, intro, rows, hasAction: Boolean(board.question) && asked.startsWith("Where") };
+  }
+  if (name === "Kunde") {
+    const mark: Record<BoardTask["st"], [string, string, string, string]> = {
+      done: ["#5E8A6B", "#2F5A3D", "Done", "✓"],
+      in_progress: ["#1E4954", "#1E4954", "In progress", "•"],
+      needs_input: ["#C98A2B", "#7A4E12", "Waiting for a decision", "?"],
+      up_next: ["#C9CCCF", "#6A6F74", "Up next", ""],
+    };
+    return {
+      ...vals,
+      ...shared,
+      done: !board.question,
+      steps: board.tasks.map((task) => {
+        const style = mark[task.st];
+        return { title: task.title, bg: style[0], fg: style[1], label: style[2], mark: style[3] };
+      }),
+    };
+  }
+  return { ...vals, ...shared };
+}
 
 class DCLogic {
   props: Record<string, unknown>;
@@ -237,6 +427,7 @@ function renderInto(name: string, inst: DCLogic & { renderVals?: () => Scope }, 
   } catch (error) {
     console.error(name, error);
   }
+  vals = applyBoard(name, vals, liveBoard);
   const frag = document.createElement("div");
   if (withCss) {
     const style = document.createElement("style");
@@ -268,8 +459,10 @@ function answerFromClick(event: Event) {
   const target = event.target as HTMLElement | null;
   const button = target?.closest("button");
   if (!button) return "";
+  const stored = button.getAttribute("data-answer")?.trim();
+  if (stored) return stored;
   const label = (button.textContent || "").replace(/\s+/g, " ").trim();
-  if (label === "Write a reply draft" || label === "Just forward to the caretaker" || label === "Just forward") return label;
+  if (liveBoard?.question?.options.includes(label)) return label;
   if (label === "Send") {
     const input = document.getElementById("own") as HTMLInputElement | null;
     return input?.value.trim() || "";
@@ -287,7 +480,15 @@ function mobileSnapshot() {
   return window.matchMedia("(max-width: 800px)").matches;
 }
 
-export function QuorumApp({ answered, onAnswer }: { answered: boolean; onAnswer: (text: string) => void }) {
+export function QuorumApp({
+  board,
+  answered,
+  onAnswer,
+}: {
+  board: Board;
+  answered: boolean;
+  onAnswer: (text: string) => void;
+}) {
   const mobile = useSyncExternalStore(subscribeMobile, mobileSnapshot, () => false);
   const pathname = usePathname() || "/";
   const router = useRouter();
@@ -308,6 +509,7 @@ export function QuorumApp({ answered, onAnswer }: { answered: boolean; onAnswer:
 
   useEffect(() => {
     if (mobile || extra) return;
+    liveBoard = board;
     const root = stage.current;
     if (!root) return;
     let inst: (DCLogic & { renderVals?: () => Scope }) | null = null;
@@ -439,11 +641,12 @@ export function QuorumApp({ answered, onAnswer }: { answered: boolean; onAnswer:
       document.getElementById("quorum-page")?.remove();
       document.body.style.background = "";
     };
-  }, [mobile, extra, pathname, router]);
+  }, [mobile, extra, pathname, router, board]);
 
   useEffect(() => {
+    liveBoard = board;
     redraw.current?.();
-  }, [answered]);
+  }, [answered, board]);
 
   if (mobile) return <QuorumMobile answered={answered} onAnswer={onAnswer} pathname={pathname} />;
   if (extra) return <QuorumExtra pathname={pathname} answered={answered} />;

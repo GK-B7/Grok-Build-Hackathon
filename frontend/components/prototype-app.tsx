@@ -2,6 +2,8 @@
 
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { QR } from "./qr-path";
+import type { ProjectView } from "@/lib/api";
+import { boardFrom, type Board, type BoardTask } from "@/lib/board";
 
 type View = "uebersicht" | "projekt" | "aufgabe" | "rechte" | "kunde" | "handy";
 type Overlay = "" | "manager" | "ping" | "qr";
@@ -24,9 +26,6 @@ const ST: Record<Status, { label: string; dot: string; bg: string; fg: string }>
   done: { label: "Done", dot: "#5E8A6B", bg: "#C3CDC6", fg: "#2F5A3D" },
 };
 
-const Q = "Repair requests: write a reply draft, or only forward them to the caretaker?";
-const OPTS = ["Write a reply draft", "Only forward them to the caretaker"];
-
 const CARDS = [
   { name: "Sara" as Person, role: "Reply drafts", agent: "with OpenCode", bg: "#FBFBF8", mut: "#565B60", line: "#C98A2B", st: "waiting on you" },
   { name: "Tom" as Person, role: "Sorting emails", agent: "with Claude Code", bg: "#BCCBDB", mut: "#3E4A57", line: "#1E4954", st: "working" },
@@ -40,22 +39,21 @@ const SLOTS: [string, number, number][] = [
 ];
 
 type Props = {
-  answerFromRoom: string | null;
+  view: ProjectView;
   onAnswer: (text: string) => void;
-  onReset: () => void;
 };
 
-export function PrototypeApp({ answerFromRoom, onAnswer, onReset }: Props) {
+export function PrototypeApp({ view: project, onAnswer }: Props) {
+  const board = boardFrom(project);
   const [view, setView] = useState<View>("uebersicht");
-  const [pending, setPending] = useState<string | null>(null);
-  const [reopened, setReopened] = useState(false);
   const [ov, setOv] = useState<Overlay>("");
   const [ci, setCi] = useState(0);
   const [mgr, setMgr] = useState<Mgr>("who");
   const [qrRole, setQrRole] = useState<QrRole>("team");
   const [pingSent, setPingSent] = useState(false);
   const [mobileStep, setMobileStep] = useState<Mobile>("who");
-  const [mobileName, setMobileName] = useState<Person>("Sara");
+  const [mobileName, setMobileName] = useState("");
+  const [taskId, setTaskId] = useState<string | null>(null);
   const [urg, setUrg] = useState(1);
   const [copied, setCopied] = useState(false);
   const [own, setOwn] = useState("");
@@ -63,8 +61,13 @@ export function PrototypeApp({ answerFromRoom, onAnswer, onReset }: Props) {
   const [mgrText, setMgrText] = useState("");
   const [pingNote, setPingNote] = useState("");
 
-  const answer = reopened ? "" : (pending ?? answerFromRoom ?? "");
-  const answered = Boolean(answer);
+  const question = board.question;
+  const focusTask =
+    board.tasks.find((task) => task.id === taskId) ??
+    board.tasks.find((task) => task.id === question?.taskId) ??
+    board.tasks.find((task) => task.st === "in_progress") ??
+    board.tasks[0] ??
+    null;
 
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
@@ -82,35 +85,26 @@ export function PrototypeApp({ answerFromRoom, onAnswer, onReset }: Props) {
 
   function answerWith(text: string) {
     const value = text.trim();
-    if (!value) return;
-    setReopened(false);
-    setPending(value);
+    if (!value || !question) return;
     onAnswer(value);
     if (view === "handy") setMobileStep("done");
   }
 
-  function resetDemo() {
-    setPending(null);
-    setReopened(true);
-    setOwn("");
-    onReset();
-  }
-
-  const tasks = taskList(answered);
+  const tasks = board.tasks;
   const full = view === "kunde" || view === "handy";
   const screen =
     view === "uebersicht" ? (
-      <Overview answered={answered} answer={answer} ci={ci} tasks={tasks} onAnswer={answerWith} onGo={go} onCard={() => setCi((value) => (value + 1) % 3)} onManager={(topic) => { setMgr(topic); setOv("manager"); }} onAsk={() => { setMgr("who"); setOv("manager"); }} ask={ask} setAsk={setAsk} onPing={() => { setPingSent(false); setOv("ping"); }} onQr={() => { setCopied(false); setOv("qr"); }} />
+      <Overview board={board} ci={ci} tasks={tasks} onAnswer={answerWith} onGo={go} onCard={() => setCi((value) => (value + 1) % CARDS.length)} onManager={(topic) => { setMgr(topic); setOv("manager"); }} onAsk={() => { setMgr("who"); setOv("manager"); }} ask={ask} setAsk={setAsk} onPing={() => { setPingSent(false); setOv("ping"); }} onQr={() => { setCopied(false); setOv("qr"); }} />
     ) : view === "projekt" ? (
-      <Project answered={answered} answer={answer} tasks={tasks} onAnswer={answerWith} onGo={go} onManager={() => { setMgr("who"); setOv("manager"); }} onPing={() => { setPingSent(false); setOv("ping"); }} onQr={() => { setCopied(false); setOv("qr"); }} />
+      <Project board={board} tasks={tasks} onAnswer={answerWith} onGo={go} onTask={(id) => { setTaskId(id); go("aufgabe"); }} onManager={() => { setMgr("who"); setOv("manager"); }} onPing={() => { setPingSent(false); setOv("ping"); }} onQr={() => { setCopied(false); setOv("qr"); }} />
     ) : view === "aufgabe" ? (
-      <TaskView answered={answered} answer={answer} own={own} setOwn={setOwn} onAnswer={answerWith} onGo={go} onPing={() => { setPingSent(false); setOv("ping"); }} onManager={() => { setMgr("stuck"); setOv("manager"); }} />
+      <TaskView board={board} task={focusTask} own={own} setOwn={setOwn} onAnswer={answerWith} onGo={go} onPing={() => { setPingSent(false); setOv("ping"); }} onManager={() => { setMgr("stuck"); setOv("manager"); }} />
     ) : view === "rechte" ? (
       <Rights />
     ) : view === "kunde" ? (
-      <Customer answered={answered} answer={answer} onAnswer={answerWith} onBack={() => go("uebersicht")} />
+      <Customer board={board} onAnswer={answerWith} onBack={() => go("uebersicht")} />
     ) : (
-      <Phone answered={answered} step={mobileStep} name={mobileName} onPick={(person) => { setMobileName(person); setMobileStep("q"); }} onAnswer={answerWith} onReset={() => { setMobileStep("who"); resetDemo(); }} onBack={() => go("uebersicht")} />
+      <Phone board={board} step={mobileStep} name={mobileName} onPick={(person) => { setMobileName(person); setMobileStep("q"); }} onAnswer={answerWith} onReset={() => setMobileStep("who")} onBack={() => go("uebersicht")} />
     );
 
   return (
@@ -119,7 +113,7 @@ export function PrototypeApp({ answerFromRoom, onAnswer, onReset }: Props) {
       {ov ? (
         <>
           <button type="button" className="backdrop" aria-label="Close window" onClick={() => setOv("")} />
-          {ov === "manager" ? <Manager topic={mgr} answered={answered} onTopic={(topic) => setMgr(topic)} onClose={() => setOv("")} onGo={go} onPing={() => { setPingSent(false); setOv("ping"); }} text={mgrText} setText={setMgrText} onAsk={() => { setMgr("who"); setMgrText(""); }} /> : null}
+          {ov === "manager" ? <Manager topic={mgr} board={board} onTopic={(topic) => setMgr(topic)} onClose={() => setOv("")} onGo={go} onTask={(id) => { setTaskId(id); go("aufgabe"); }} onPing={() => { setPingSent(false); setOv("ping"); }} text={mgrText} setText={setMgrText} onAsk={() => { setMgr("who"); setMgrText(""); }} /> : null}
           {ov === "ping" ? <Ping sent={pingSent} urg={urg} note={pingNote} onUrg={setUrg} onNote={setPingNote} onSend={() => setPingSent(true)} onClose={() => setOv("")} /> : null}
           {ov === "qr" ? <QrPanel role={qrRole} copied={copied} onRole={setQrRole} onCopy={() => { void navigator.clipboard?.writeText("https://beyond-the-terminal.app/p/lindenhof").catch(() => undefined); setCopied(true); }} onClose={() => setOv("")} onPhone={() => go("handy")} /> : null}
         </>
@@ -155,33 +149,21 @@ function sidebar(view: View, go: (view: View) => void, onQr: () => void, onManag
   );
 }
 
-function taskList(answered: boolean) {
-  return [
-    { id: "t4", title: "Test with 50 real tenant emails", person: "Lena" as Person, agent: "no agent", st: "up_next" as Status, note: "" },
-    { id: "t2", title: "Sort incoming tenant emails", person: "Tom" as Person, agent: "Claude Code", st: "in_progress" as Status, note: "Writing the sorting rules" },
-    { id: "t3", title: "Reply drafts from the knowledge base", person: "Sara" as Person, agent: "OpenCode", st: (answered ? "in_progress" : "needs_input") as Status, note: answered ? "Got Sara's answer" : "Needs input from Sara" },
-    { id: "t1", title: "Connect the shared mailbox", person: "Lena" as Person, agent: "Grok Build", st: "done" as Status, note: "" },
-  ];
-}
-
-function QuestionButtons({ answered, answer, onAnswer, extra }: { answered: boolean; answer: string; onAnswer: (text: string) => void; extra?: ReactNode }) {
-  if (answered) {
-    return <p style={{ fontSize: 15, color: "var(--greenInk)", fontWeight: 600 }}>✓ Sent: “{answer}”. OpenCode is continuing.</p>;
-  }
+function QuestionButtons({ options, onAnswer, extra }: { options: string[]; onAnswer: (text: string) => void; extra?: ReactNode }) {
   return (
     <div style={{ display: "flex", flexWrap: "wrap", gap: 10 }}>
-      <button type="button" className="btn dark" onClick={() => onAnswer(OPTS[0])}>{OPTS[0]}</button>
-      <button type="button" className="btn" onClick={() => onAnswer(OPTS[1])}>{OPTS[1]}</button>
+      {options.map((option, index) => (
+        <button type="button" key={option} className={index === 0 ? "btn dark" : "btn"} onClick={() => onAnswer(option)}>{option}</button>
+      ))}
       {extra}
     </div>
   );
 }
 
 function Overview(props: {
-  answered: boolean;
-  answer: string;
+  board: Board;
   ci: number;
-  tasks: ReturnType<typeof taskList>;
+  tasks: Board["tasks"];
   ask: string;
   setAsk: (value: string) => void;
   onAnswer: (text: string) => void;
@@ -192,19 +174,8 @@ function Overview(props: {
   onPing: () => void;
   onQr: () => void;
 }) {
-  const team: [Person, string, Status][] = [
-    ["Tom", "Writing the sorting rules", "in_progress"],
-    ["Sara", props.answered ? "Continuing with your answer" : "Waiting for your answer", props.answered ? "in_progress" : "needs_input"],
-    ["Lena", "Waiting for the next task", "done"],
-  ];
-  const feed = [
-    ["13:48", "OpenCode asks Sara: forward repair requests, or write a draft?", "#C98A2B"],
-    ["13:46", "Claude Code (Tom): “Writing the sorting rules”", "#1E4954"],
-    ["13:41", "Claude Code (Tom): “Reading 12 sample emails”", "#1E4954"],
-    ["13:30", "Grok Build (Lena) finished “Connect the shared mailbox”", "#5E8A6B"],
-    ["13:05", "Client request from Property management Lindenhof arrived", "#8A8F94"],
-  ];
-  if (props.answered) feed.unshift(["13:50", `Sara answered: “${props.answer}”`, "#5E8A6B"]);
+  const question = props.board.question;
+  const online = props.board.agents.filter((agent) => agent.online).length;
   const front = CARDS[props.ci];
   return (
     <main className="main" style={{ display: "flex", flexDirection: "column", gap: 24 }}>
@@ -212,11 +183,11 @@ function Overview(props: {
         <div style={{ position: "absolute", inset: 0, background: "radial-gradient(ellipse at 30% 40%, rgba(244,244,245,0) 0%, var(--bg) 70%)" }} />
         <div style={{ position: "relative", display: "flex", flexWrap: "wrap", gap: 24, justifyContent: "space-between", alignItems: "center" }}>
           <div style={{ flex: "1 1 420px", minWidth: 0 }}>
-            <span className="chip" style={{ background: "#fff", border: "1px solid var(--line)", fontWeight: 500, padding: "6px 14px", fontSize: 13 }}>Friday, 18 December · 3 online</span>
+            <span className="chip" style={{ background: "#fff", border: "1px solid var(--line)", fontWeight: 500, padding: "6px 14px", fontSize: 13 }}>{props.board.client} · {online} online</span>
             <h1 style={{ marginTop: 16, fontSize: "clamp(36px, 4.4vw, 56px)", lineHeight: 1.05, fontWeight: 700, letterSpacing: "-0.035em" }}>
-              Good afternoon, Sara.
+              {props.board.projectName}
               <br />
-              <span className="mut">{props.answered ? "Everything is moving again." : "A question is waiting for you."}</span>
+              <span className="mut">{question ? "A question is waiting for you." : "Everything on the board is moving."}</span>
             </h1>
           </div>
           <div style={{ flex: "0 1 400px", display: "flex", flexDirection: "column", alignItems: "center", gap: 6 }}>
@@ -274,16 +245,22 @@ function Overview(props: {
         <div style={{ position: "relative", display: "flex", flexWrap: "wrap", gap: 8, marginTop: 14 }}>
           <button type="button" className="pill" onClick={() => props.onManager("who")}>Who is working on what?</button>
           <button type="button" className="pill" onClick={() => props.onManager("stuck")}>Where is it stuck?</button>
-          <button type="button" className="pill" onClick={() => props.onManager("agents")}>Which agents are running for Tom?</button>
-          <button type="button" className="pill" onClick={() => props.onManager("status")}>Lindenhof status in 3 sentences</button>
+          <button type="button" className="pill" onClick={() => props.onManager("agents")}>Which agents are running?</button>
+          <button type="button" className="pill" onClick={() => props.onManager("status")}>{props.board.client} status in 3 sentences</button>
         </div>
       </section>
       <div className="bento">
-        <section className={`tile s4 ${props.answered ? "" : "q-card"}`} style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-          <h2 className="hl" style={{ alignSelf: "flex-start" }}><i />{props.answered ? "Done" : "Needs you now"}</h2>
-          <p className="small mut">OpenCode · Reply drafts from the knowledge base · 2 min ago</p>
-          <p style={{ fontSize: 26, fontWeight: 600, lineHeight: 1.25, letterSpacing: "-0.02em" }}>{Q}</p>
-          <QuestionButtons answered={props.answered} answer={props.answer} onAnswer={props.onAnswer} extra={<button type="button" className="btn ghost" onClick={() => props.onGo("aufgabe")}>Your own answer …</button>} />
+        <section className={`tile s4 ${question ? "q-card" : ""}`} style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+          <h2 className="hl" style={{ alignSelf: "flex-start" }}><i />{question ? "Needs you now" : "No open question"}</h2>
+          {question ? (
+            <>
+              <p className="small mut">{question.asker} · {question.taskTitle} · asks {question.askedOf}</p>
+              <p style={{ fontSize: 26, fontWeight: 600, lineHeight: 1.25, letterSpacing: "-0.02em" }}>{question.text}</p>
+              <QuestionButtons options={question.options} onAnswer={props.onAnswer} extra={<button type="button" className="btn ghost" onClick={() => props.onGo("aufgabe")}>Your own answer …</button>} />
+            </>
+          ) : (
+            <p style={{ fontSize: 18, lineHeight: 1.4 }}>The latest answers are already stored. New questions from the agents will show up here.</p>
+          )}
           <button type="button" className="btn ghost" style={{ alignSelf: "flex-start", padding: 0 }} onClick={props.onPing}><Bell />Ping the team</button>
         </section>
         <button type="button" className="tile s2" onClick={props.onQr} style={{ background: "var(--ink)", borderColor: "var(--ink)", color: "#fff", display: "flex", flexDirection: "column", gap: 14, textAlign: "left" }}>
@@ -299,10 +276,10 @@ function Overview(props: {
         <button type="button" className="tile s3" onClick={() => props.onGo("projekt")} style={{ color: "var(--ink)", display: "flex", flexDirection: "column", gap: 16, textAlign: "left" }}>
           <span style={{ display: "flex", justifyContent: "space-between", gap: 8, width: "100%" }}>
             <span>
-              <span className="small mut" style={{ display: "block" }}>Property management Lindenhof</span>
-              <span style={{ display: "block", marginTop: 2, fontSize: 22, fontWeight: 600, letterSpacing: "-0.02em" }}>Email module</span>
+              <span className="small mut" style={{ display: "block" }}>{props.board.client}</span>
+              <span style={{ display: "block", marginTop: 2, fontSize: 22, fontWeight: 600, letterSpacing: "-0.02em" }}>{props.board.projectName}</span>
             </span>
-            <span style={{ fontSize: 40, fontWeight: 700, letterSpacing: "-0.04em" }}>25<span className="mut" style={{ fontSize: 20 }}>%</span></span>
+            <span style={{ fontSize: 40, fontWeight: 700, letterSpacing: "-0.04em" }}>{props.board.progress}<span className="mut" style={{ fontSize: 20 }}>%</span></span>
           </span>
           <span style={{ display: "flex", height: 10, borderRadius: 5, overflow: "hidden", gap: 3, width: "100%" }}>
             {(["done", "in_progress", "needs_input", "up_next"] as Status[]).flatMap((key) => props.tasks.filter((task) => task.st === key)).map((task) => (
@@ -319,15 +296,15 @@ function Overview(props: {
         </button>
         <section className="tile s3" style={{ display: "flex", flexDirection: "column" }}>
           <h2 style={{ fontSize: 17, fontWeight: 700, marginBottom: 8 }}>The team and their agents</h2>
-          {team.map(([name, doing, status]) => (
-            <div className="row" key={name}>
-              <Av name={name} />
+          {props.board.agents.map((agent) => (
+            <div className="row" key={agent.id}>
+              <Av name={agent.owner} online={agent.online} />
               <div style={{ flex: 1, minWidth: 0 }}>
-                <p style={{ fontSize: 15, fontWeight: 600 }}>{name} <span className="mut" style={{ fontWeight: 500 }}>· {P[name].agent}</span></p>
-                <p className="small mut" style={{ marginTop: 2, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{doing}<span style={{ animation: "blink 1s infinite" }}>▍</span></p>
+                <p style={{ fontSize: 15, fontWeight: 600 }}>{agent.owner} <span className="mut" style={{ fontWeight: 500 }}>· {agent.kind}</span></p>
+                <p className="small mut" style={{ marginTop: 2, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{agent.now}<span style={{ animation: "blink 1s infinite" }}>▍</span></p>
               </div>
-              <Chip k={status} />
-              <button type="button" className="iconbtn" aria-label={`Ping ${name}`} onClick={props.onPing}><Bell /></button>
+              <Chip k={agent.status} />
+              <button type="button" className="iconbtn" aria-label={`Ping ${agent.owner}`} onClick={props.onPing}><Bell /></button>
             </div>
           ))}
         </section>
@@ -336,11 +313,11 @@ function Overview(props: {
             <span style={{ width: 8, height: 8, borderRadius: "50%", background: "var(--green)", animation: "blink 1.6s infinite" }} />
             <h2 style={{ fontSize: 17, fontWeight: 700 }}>Live activity</h2>
           </div>
-          {feed.map(([time, text, color]) => (
-            <div className="row" key={time + text} style={{ alignItems: "flex-start", fontSize: 14 }}>
-              <span className="mut" style={{ width: 54, flex: "none" }}>{time}</span>
-              <span style={{ width: 8, height: 8, borderRadius: "50%", marginTop: 6, flex: "none", background: color }} />
-              <span>{text}</span>
+          {props.board.events.map((event) => (
+            <div className="row" key={event.id} style={{ alignItems: "flex-start", fontSize: 14 }}>
+              <span className="mut" style={{ width: 54, flex: "none" }}>{event.time}</span>
+              <span style={{ width: 8, height: 8, borderRadius: "50%", marginTop: 6, flex: "none", background: event.color }} />
+              <span>{event.text}</span>
             </div>
           ))}
         </section>
@@ -351,33 +328,27 @@ function Overview(props: {
 }
 
 function Project(props: {
-  answered: boolean;
-  answer: string;
-  tasks: ReturnType<typeof taskList>;
+  board: Board;
+  tasks: Board["tasks"];
   onAnswer: (text: string) => void;
   onGo: (view: View) => void;
+  onTask: (id: string) => void;
   onManager: () => void;
   onPing: () => void;
   onQr: () => void;
 }) {
-  const agents = [
-    ["Claude Code", "Tom", "#5E8A6B", "Sort tenant emails", "Writing the sorting rules", "just now"],
-    ["OpenCode", "Sara", props.answered ? "#5E8A6B" : "#C98A2B", "Reply drafts", props.answered ? "Continuing with Sara's answer" : "Waiting for an answer on repair requests", "4 s ago"],
-    ["Grok Build", "Lena", "#5E8A6B", "No task", "Waiting for the next task", "12 s ago"],
-    ["Mock agent", "Spare", "#C9CCCF", "No task", "Offline", "9 min ago"],
-  ];
+  const question = props.board.question;
+  const online = props.board.agents.filter((agent) => agent.online);
   return (
     <main className="main" style={{ display: "flex", flexDirection: "column", gap: 24, paddingTop: 24 }}>
       <header style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "12px 20px" }}>
         <div style={{ flex: 1, minWidth: 200 }}>
-          <p className="small mut">Property management Lindenhof</p>
-          <h1 style={{ fontSize: 32, fontWeight: 700, letterSpacing: "-0.03em" }}>Email module</h1>
+          <p className="small mut">{props.board.client}</p>
+          <h1 style={{ fontSize: 32, fontWeight: 700, letterSpacing: "-0.03em" }}>{props.board.projectName}</h1>
         </div>
         <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-          <Av name="Lena" small />
-          <Av name="Tom" small />
-          <Av name="Sara" small />
-          <span className="small mut" style={{ marginLeft: 4 }}>3 online</span>
+          {online.map((agent) => <Av key={agent.id} name={agent.owner} small online={agent.online} />)}
+          <span className="small mut" style={{ marginLeft: 4 }}>{online.length} online</span>
         </div>
         <button type="button" className="btn" onClick={props.onQr}><QrIcon />Share QR</button>
         <button type="button" className="btn" onClick={() => props.onGo("kunde")}>Customer portal</button>
@@ -386,22 +357,22 @@ function Project(props: {
       <section className="card" style={{ display: "flex", flexWrap: "wrap", gap: "16px 32px" }}>
         <div style={{ flex: "1 1 420px", minWidth: 0 }}>
           <p className="label">Client request</p>
-          <p style={{ marginTop: 8, fontSize: 17, lineHeight: 1.5 }}>Incoming tenant emails should be sorted automatically, and replies drafted from our knowledge base.</p>
+          <p style={{ marginTop: 8, fontSize: 17, lineHeight: 1.5 }}>{props.board.clientRequest}</p>
         </div>
         <div style={{ display: "flex", gap: 24, alignItems: "flex-end" }} className="small mut">
-          <div>Progress<p style={{ fontSize: 22, fontWeight: 700, color: "var(--ink)" }}>1 / 4</p></div>
-          <div>Open questions<p style={{ fontSize: 22, fontWeight: 700, color: props.answered ? "var(--ink)" : "var(--amberInk)" }}>{props.answered ? 0 : 1}</p></div>
+          <div>Progress<p style={{ fontSize: 22, fontWeight: 700, color: "var(--ink)" }}>{props.board.done} / {props.board.total}</p></div>
+          <div>Open questions<p style={{ fontSize: 22, fontWeight: 700, color: question ? "var(--amberInk)" : "var(--ink)" }}>{question ? 1 : 0}</p></div>
         </div>
       </section>
-      {props.answered ? null : (
+      {question ? (
         <section className="card q-card" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "16px 24px" }}>
           <div style={{ flex: "1 1 420px", minWidth: 0 }}>
-            <p className="small" style={{ color: "var(--amberInk)", fontWeight: 600 }}>OpenCode asks Sara · Reply drafts from the knowledge base</p>
-            <p style={{ marginTop: 6, fontSize: 20, fontWeight: 600, lineHeight: 1.3 }}>{Q}</p>
+            <p className="small" style={{ color: "var(--amberInk)", fontWeight: 600 }}>{question.asker} asks {question.askedOf} · {question.taskTitle}</p>
+            <p style={{ marginTop: 6, fontSize: 20, fontWeight: 600, lineHeight: 1.3 }}>{question.text}</p>
           </div>
-          <QuestionButtons answered={false} answer="" onAnswer={props.onAnswer} extra={<button type="button" className="btn ghost" onClick={props.onPing}><Bell />Ping Sara</button>} />
+          <QuestionButtons options={question.options} onAnswer={props.onAnswer} extra={<button type="button" className="btn ghost" onClick={props.onPing}><Bell />Ping {question.askedOf}</button>} />
         </section>
-      )}
+      ) : null}
       <section style={{ position: "relative", display: "flex", flexDirection: "column", gap: 12 }}>
         <div className="cursor" style={{ left: "30%", top: 110, animation: "drift1 9s ease-in-out infinite" }}><Cursor color="#5B6B82" /><span style={{ background: "#5B6B82" }}>Tom</span></div>
         <div className="cursor" style={{ left: "72%", top: 160, animation: "drift2 11s ease-in-out infinite" }}><Cursor color="#1E4954" /><span style={{ background: "#1E4954" }}>Lena</span></div>
@@ -420,7 +391,7 @@ function Project(props: {
                   <span className="small mut">{list.length}</span>
                 </div>
                 {list.map((task) => (
-                  <button type="button" key={task.id} className={`task ${task.st === "needs_input" ? "need" : ""}`} onClick={() => props.onGo("aufgabe")}>
+                  <button type="button" key={task.id} className={`task ${task.st === "needs_input" ? "need" : ""}`} onClick={() => props.onTask(task.id)}>
                     <span style={{ fontSize: 15, fontWeight: 600, lineHeight: 1.35 }}>{task.title}</span>
                     <span style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, color: "var(--mut2)" }}>
                       <Av name={task.person} small online={false} />
@@ -436,18 +407,19 @@ function Project(props: {
       </section>
       <section id="agents" className="card">
         <h2 style={{ fontSize: 20, fontWeight: 700, marginBottom: 10 }}>Agents on this project</h2>
-        {agents.map(([kind, owner, color, task, now, seen]) => (
-          <div className="row" key={kind} style={{ flexWrap: "wrap", gap: "8px 16px", padding: "12px 0" }}>
+        {props.board.agents.length === 0 ? <p className="small mut">No agents have joined this project yet.</p> : null}
+        {props.board.agents.map((agent) => (
+          <div className="row" key={agent.id} style={{ flexWrap: "wrap", gap: "8px 16px", padding: "12px 0" }}>
             <div style={{ display: "flex", alignItems: "center", gap: 10, width: 200 }}>
-              <span style={{ width: 8, height: 8, borderRadius: "50%", background: color }} />
+              <span style={{ width: 8, height: 8, borderRadius: "50%", background: agent.online ? ST[agent.status].dot : "#C9CCCF" }} />
               <div>
-                <p style={{ fontSize: 15, fontWeight: 600 }}>{kind}</p>
-                <p className="mut" style={{ fontSize: 12 }}>of {owner}</p>
+                <p style={{ fontSize: 15, fontWeight: 600 }}>{agent.kind}</p>
+                <p className="mut" style={{ fontSize: 12 }}>of {agent.owner}</p>
               </div>
             </div>
-            <p style={{ flex: "1 1 200px", fontSize: 14, color: "var(--mut2)" }}>{task}</p>
-            <p style={{ flex: "1 1 260px", fontSize: 14, fontStyle: "italic" }}>„{now}“</p>
-            <span className="mut" style={{ fontSize: 12, width: 90, textAlign: "right" }}>{seen}</span>
+            <p style={{ flex: "1 1 200px", fontSize: 14, color: "var(--mut2)" }}>{agent.task}</p>
+            <p style={{ flex: "1 1 260px", fontSize: 14, fontStyle: "italic" }}>„{agent.now}“</p>
+            <span className="mut" style={{ fontSize: 12, width: 90, textAlign: "right" }}>{agent.seen}</span>
           </div>
         ))}
       </section>
@@ -456,8 +428,8 @@ function Project(props: {
 }
 
 function TaskView(props: {
-  answered: boolean;
-  answer: string;
+  board: Board;
+  task: BoardTask | null;
   own: string;
   setOwn: (value: string) => void;
   onAnswer: (text: string) => void;
@@ -465,44 +437,54 @@ function TaskView(props: {
   onPing: () => void;
   onManager: () => void;
 }) {
-  const st: Status = props.answered ? "in_progress" : "needs_input";
-  const events = [
-    ["13:48", "OpenCode", "Asked: forward repair requests, or write a draft?", "#C98A2B"],
-    ["13:44", "OpenCode", "“Writing templates for rent-payment requests”", "#1E4954"],
-    ["13:31", "OpenCode", "“Reading the property management knowledge base”", "#1E4954"],
-    ["13:12", "Sara", "Handed the task to OpenCode, status: In progress", "#8A8F94"],
-    ["13:08", "Tom", "Created the task and assigned Sara", "#8A8F94"],
-  ];
-  if (props.answered) events.unshift(["13:50", "Sara", `Answered: ${props.answer}`, "#5E8A6B"]);
+  const task = props.task;
+  if (!task) {
+    return (
+      <main className="main" style={{ paddingTop: 40 }}>
+        <h1 style={{ fontSize: 28, fontWeight: 700 }}>No tasks yet</h1>
+        <p className="mut" style={{ marginTop: 8 }}>Create a task on the project board first.</p>
+      </main>
+    );
+  }
+  const question = props.board.question?.taskId === task.id ? props.board.question : null;
+  const agent = props.board.agents.find((item) => item.taskId === task.id);
+  const agentName = task.agent === "no agent" ? "No agent" : task.agent;
+  const agentOptions = props.board.agents.map((item) => `${item.kind} (${item.owner})`);
+  const currentAgent = agent ? `${agent.kind} (${agent.owner})` : "No agent";
+  const now = question
+    ? `${question.asker} is waiting for an answer from ${question.askedOf}.`
+    : agent
+      ? `${agent.kind}: “${agent.now}”`
+      : task.note || ST[task.st].label;
   return (
     <main className="main" style={{ display: "flex", flexDirection: "column", gap: 24, paddingTop: 24 }}>
       <nav aria-label="Path" className="small mut" style={{ display: "flex", gap: 8 }}>
         <a href="#uebersicht" onClick={(event) => { event.preventDefault(); props.onGo("uebersicht"); }}>Overview</a>
         ›
-        <a href="#projekt" onClick={(event) => { event.preventDefault(); props.onGo("projekt"); }}>Lindenhof · Email module</a>
+        <a href="#projekt" onClick={(event) => { event.preventDefault(); props.onGo("projekt"); }}>{props.board.client} · {props.board.projectName}</a>
         ›<span>Task</span>
       </nav>
       <header style={{ display: "flex", flexWrap: "wrap", alignItems: "flex-end", justifyContent: "space-between", gap: 16 }}>
         <div>
-          <Chip k={st} />
-          <h1 style={{ marginTop: 10, fontSize: 32, fontWeight: 700, letterSpacing: "-0.03em" }}>Reply drafts from the knowledge base</h1>
-          <p className="mut" style={{ marginTop: 6 }}>Sara with OpenCode · in progress since 13:12</p>
+          <Chip k={task.st} />
+          <h1 style={{ marginTop: 10, fontSize: 32, fontWeight: 700, letterSpacing: "-0.03em" }}>{task.title}</h1>
+          <p className="mut" style={{ marginTop: 6 }}>{task.person} with {agentName}</p>
         </div>
         <div style={{ display: "flex", gap: 8 }}>
-          <button type="button" className="btn" onClick={props.onPing}><Bell />Ping Sara</button>
+          <button type="button" className="btn" onClick={props.onPing}><Bell />Ping {task.person}</button>
           <button type="button" className="btn dark" onClick={props.onManager}>Summarise</button>
         </div>
       </header>
       <div style={{ display: "flex", flexWrap: "wrap", gap: 24, alignItems: "flex-start" }}>
         <div style={{ flex: "999 1 520px", minWidth: 0, display: "flex", flexDirection: "column", gap: 20 }}>
-          {props.answered ? null : (
+          {question ? (
             <section className="card q-card" style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-              <p className="small" style={{ fontWeight: 600, color: "var(--amberInk)" }}>Question from OpenCode · 2 min ago</p>
-              <p style={{ fontSize: 22, fontWeight: 600, lineHeight: 1.3 }}>{Q}</p>
-              <QuestionButtons answered={false} answer="" onAnswer={props.onAnswer} />
+              <p className="small" style={{ fontWeight: 600, color: "var(--amberInk)" }}>Question from {question.asker} · asks {question.askedOf}</p>
+              <p style={{ fontSize: 22, fontWeight: 600, lineHeight: 1.3 }}>{question.text}</p>
+              <QuestionButtons options={question.options} onAnswer={props.onAnswer} />
               <form
                 style={{ display: "flex", gap: 10 }}
-                onSubmit={(event: FormEvent) => { event.preventDefault(); props.onAnswer(props.own); }}
+                onSubmit={(event: FormEvent) => { event.preventDefault(); props.onAnswer(props.own); props.setOwn(""); }}
               >
                 <label htmlFor="own" className="sr">Your own answer</label>
                 <input id="own" className="input" value={props.own} onChange={(event) => props.setOwn(event.target.value)} placeholder="Or write your own answer …" />
@@ -510,46 +492,47 @@ function TaskView(props: {
               </form>
               <p className="small mut">Anyone on the team can answer. The answer goes straight to the agent, and it continues immediately.</p>
             </section>
-          )}
+          ) : null}
           <section className="card">
             <p className="label">Right now</p>
-            <p style={{ marginTop: 8, fontSize: 18, fontWeight: 500 }}>{props.answered ? "OpenCode: “Continuing with Sara's answer”" : "OpenCode is waiting for an answer on repair requests."}</p>
+            <p style={{ marginTop: 8, fontSize: 18, fontWeight: 500 }}>{now}</p>
           </section>
           <section className="card">
-            <h2 style={{ fontSize: 17, fontWeight: 700, marginBottom: 10 }}>Activity</h2>
-            {events.map(([time, who, text, color]) => (
-              <div className="row" key={time + who + text} style={{ alignItems: "flex-start" }}>
-                <span className="small mut" style={{ width: 48, flex: "none" }}>{time}</span>
-                <span style={{ width: 10, height: 10, marginTop: 5, borderRadius: "50%", flex: "none", background: color }} />
-                <div>
-                  <p style={{ fontSize: 14, fontWeight: 600 }}>{who}</p>
-                  <p style={{ fontSize: 14, color: "var(--mut2)", marginTop: 2 }}>{text}</p>
-                </div>
+            <h2 style={{ fontSize: 17, fontWeight: 700, marginBottom: 10 }}>Project activity</h2>
+            {props.board.events.length === 0 ? <p className="small mut">Nothing has happened yet.</p> : null}
+            {props.board.events.map((event) => (
+              <div className="row" key={event.id} style={{ alignItems: "flex-start" }}>
+                <span className="small mut" style={{ width: 48, flex: "none" }}>{event.time}</span>
+                <span style={{ width: 10, height: 10, marginTop: 5, borderRadius: "50%", flex: "none", background: event.color }} />
+                <p style={{ fontSize: 14, color: "var(--mut2)" }}>{event.text}</p>
               </div>
             ))}
           </section>
         </div>
-        <aside className="card" style={{ flex: "1 1 280px", display: "flex", flexDirection: "column", gap: 18 }}>
+        <aside className="card" key={task.id} style={{ flex: "1 1 280px", display: "flex", flexDirection: "column", gap: 18 }}>
           <div>
             <label className="small mut" htmlFor="s1">Status</label>
-            <select id="s1" className="sel" style={{ marginTop: 6 }} defaultValue={ST[st].label} key={st}>
+            <select id="s1" className="sel" style={{ marginTop: 6 }} defaultValue={ST[task.st].label} key={task.st}>
               {(Object.keys(ST) as Status[]).map((key) => <option key={key}>{ST[key].label}</option>)}
             </select>
           </div>
           <div>
             <label className="small mut" htmlFor="s2">Person</label>
-            <select id="s2" className="sel" style={{ marginTop: 6 }} defaultValue="Sara">
-              <option>Sara</option><option>Tom</option><option>Lena</option>
+            <select id="s2" className="sel" style={{ marginTop: 6 }} defaultValue={task.person}>
+              {props.board.people.map((person) => <option key={person.name}>{person.name}</option>)}
+              {props.board.people.some((person) => person.name === task.person) ? null : <option>{task.person}</option>}
             </select>
           </div>
           <div>
             <label className="small mut" htmlFor="s3">Agent</label>
-            <select id="s3" className="sel" style={{ marginTop: 6 }} defaultValue="OpenCode (Sara)">
-              <option>OpenCode (Sara)</option><option>Claude Code (Tom)</option><option>Grok Build (Lena)</option><option>No agent</option>
+            <select id="s3" className="sel" style={{ marginTop: 6 }} defaultValue={currentAgent}>
+              {agentOptions.map((option) => <option key={option}>{option}</option>)}
+              <option>No agent</option>
             </select>
           </div>
           <div style={{ borderTop: "1px solid var(--line2)", paddingTop: 16, display: "flex", justifyContent: "space-between", fontSize: 14 }}>
-            <span className="mut">Agent online</span><span className="yes">Yes · 4 s ago</span>
+            <span className="mut">Agent online</span>
+            {agent ? <span className={agent.online ? "yes" : "no"}>{agent.online ? "Yes" : "No"} · {agent.seen}</span> : <span className="mut">No agent on this task</span>}
           </div>
           <label style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, borderTop: "1px solid var(--line2)", paddingTop: 16, fontSize: 14, cursor: "pointer" }}>
             <span><b style={{ display: "block" }}>Visible to the client</b><span className="small mut">Title and status in the customer portal</span></span>
@@ -608,61 +591,67 @@ function Rights() {
   );
 }
 
-function Customer(props: { answered: boolean; answer: string; onAnswer: (text: string) => void; onBack: () => void }) {
-  const steps: [string, Status, string, string][] = [
-    ["Connect the shared mailbox", "done", "✓", "Done"],
-    ["Sort incoming tenant emails", "in_progress", "•", "In progress"],
-    ["Reply drafts from the knowledge base", props.answered ? "in_progress" : "needs_input", props.answered ? "•" : "?", props.answered ? "In progress" : "Waiting for a decision"],
-    ["Test with 50 real tenant emails", "up_next", "", "Up next"],
-  ];
+const STEP: Record<Status, [string, string]> = {
+  done: ["✓", "Done"],
+  in_progress: ["•", "In progress"],
+  needs_input: ["?", "Waiting for a decision"],
+  up_next: ["", "Up next"],
+};
+
+function Customer(props: { board: Board; onAnswer: (text: string) => void; onBack: () => void }) {
+  const { board } = props;
+  const question = board.question;
+  const online = board.agents.filter((agent) => agent.online).length;
+  const names = board.people.map((person) => person.name);
+  const team = names.length <= 1 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
   return (
     <div style={{ minHeight: "100vh", background: "#FBFBFD" }}>
       <div className="demo-bar">View for the client (external) <button type="button" onClick={props.onBack}>Back to the team dashboard</button></div>
       <header style={{ borderBottom: "1px solid var(--line)", background: "#fff" }}>
         <div style={{ maxWidth: 960, margin: "0 auto", padding: "14px 24px", display: "flex", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
           <b>[Your team name]</b>
-          <span className="small mut">Shared with Property management Lindenhof · no account needed</span>
+          <span className="small mut">Shared with {board.client} · no account needed</span>
         </div>
       </header>
       <main style={{ maxWidth: 960, margin: "0 auto", padding: "48px 24px 64px", display: "flex", flexDirection: "column", gap: 28 }}>
         <div>
-          <p className="mut">Property management Lindenhof</p>
+          <p className="mut">{board.client}</p>
           <h1 style={{ marginTop: 6, fontSize: "clamp(32px, 5vw, 48px)", fontWeight: 700, letterSpacing: "-0.025em", lineHeight: 1.15, display: "flex", flexWrap: "wrap", alignItems: "center", gap: ".25em" }}>
-            Your <span style={{ display: "inline-flex", alignItems: "center", gap: ".25em", background: "var(--blue)", borderRadius: 999, padding: "0 .4em .04em .3em", fontWeight: 500 }}><span style={{ width: ".28em", height: ".28em", borderRadius: "50%", background: "var(--teal)" }} />email module</span>
+            Your <span style={{ display: "inline-flex", alignItems: "center", gap: ".25em", background: "var(--blue)", borderRadius: 999, padding: "0 .4em .04em .3em", fontWeight: 500 }}><span style={{ width: ".28em", height: ".28em", borderRadius: "50%", background: "var(--teal)" }} />{board.projectName.toLowerCase()}</span>
           </h1>
           <p style={{ marginTop: 14, fontSize: 19, lineHeight: 1.5, color: "var(--mut2)", maxWidth: 640 }}>The team is working on it. You can see the current status here any time, without having to ask.</p>
         </div>
         <section className="card" style={{ display: "flex", flexDirection: "column", gap: 16 }}>
           <div style={{ display: "flex", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
             <h2 style={{ fontSize: 20 }}>Progress</h2>
-            <span className="mut">1 of 4 steps done</span>
+            <span className="mut">{board.done} of {board.total} steps done</span>
           </div>
           <div style={{ height: 10, borderRadius: 5, background: "var(--line)", overflow: "hidden" }}>
-            <div style={{ width: "25%", height: "100%", background: "var(--green)", borderRadius: 5, transformOrigin: "left", animation: "fill 1s .3s both" }} />
+            <div style={{ width: `${board.progress}%`, height: "100%", background: "var(--green)", borderRadius: 5, transformOrigin: "left", animation: "fill 1s .3s both" }} />
           </div>
-          {steps.map(([title, status, mark, label]) => (
-            <div className="row" key={title} style={{ padding: "14px 0" }}>
-              <span style={{ width: 26, height: 26, borderRadius: "50%", flex: "none", display: "flex", alignItems: "center", justifyContent: "center", background: status === "up_next" ? "#C9CCCF" : ST[status].dot, color: "#fff", fontSize: 13, fontWeight: 700 }}>{mark}</span>
-              <span style={{ flex: 1, fontSize: 16, fontWeight: 500 }}>{title}</span>
-              <span style={{ fontSize: 14, fontWeight: 600, color: ST[status].fg }}>{label}</span>
+          {board.tasks.map((task) => (
+            <div className="row" key={task.id} style={{ padding: "14px 0" }}>
+              <span style={{ width: 26, height: 26, borderRadius: "50%", flex: "none", display: "flex", alignItems: "center", justifyContent: "center", background: task.st === "up_next" ? "#C9CCCF" : ST[task.st].dot, color: "#fff", fontSize: 13, fontWeight: 700 }}>{STEP[task.st][0]}</span>
+              <span style={{ flex: 1, fontSize: 16, fontWeight: 500 }}>{task.title}</span>
+              <span style={{ fontSize: 14, fontWeight: 600, color: ST[task.st].fg }}>{STEP[task.st][1]}</span>
             </div>
           ))}
         </section>
-        {props.answered ? <p style={{ color: "var(--greenInk)", fontWeight: 600 }}>Thanks! The decision has reached the team.</p> : (
+        {question ? (
           <section className="card q-card" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-            <p className="small" style={{ fontWeight: 600, color: "var(--amberInk)" }}>A question for you · from Sara on the team</p>
-            <h2 style={{ fontSize: 22, fontWeight: 600, lineHeight: 1.3 }}>Should we write a reply draft for repair requests, or only forward them to your caretaker?</h2>
-            <QuestionButtons answered={false} answer={props.answer} onAnswer={props.onAnswer} />
+            <p className="small" style={{ fontWeight: 600, color: "var(--amberInk)" }}>A question for you · from {question.askedOf} on the team</p>
+            <h2 style={{ fontSize: 22, fontWeight: 600, lineHeight: 1.3 }}>{question.text}</h2>
+            <QuestionButtons options={question.options} onAnswer={props.onAnswer} />
           </section>
-        )}
+        ) : <p style={{ color: "var(--greenInk)", fontWeight: 600 }}>No open questions. The team has everything it needs.</p>}
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: 20 }}>
           <section className="card">
             <h2 style={{ fontSize: 17 }}>Your request</h2>
-            <p style={{ marginTop: 10, lineHeight: 1.5, color: "var(--mut2)" }}>Incoming tenant emails sorted automatically, and replies drafted from your knowledge base.</p>
+            <p style={{ marginTop: 10, lineHeight: 1.5, color: "var(--mut2)" }}>{board.clientRequest}</p>
           </section>
           <section className="card">
             <h2 style={{ fontSize: 17 }}>Your team</h2>
-            <p style={{ marginTop: 10, lineHeight: 1.5, color: "var(--mut2)" }}>Lena, Tom and Sara, each with an AI coding agent. Online right now: 3.</p>
+            <p style={{ marginTop: 10, lineHeight: 1.5, color: "var(--mut2)" }}>{team}, each with an AI coding agent. Agents online right now: {online}.</p>
           </section>
         </div>
         <form className="card" style={{ display: "flex", flexDirection: "column", gap: 12 }} onSubmit={(event) => event.preventDefault()}>
@@ -675,32 +664,42 @@ function Customer(props: { answered: boolean; answer: string; onAnswer: (text: s
   );
 }
 
-function Phone(props: { answered: boolean; step: Mobile; name: Person; onPick: (name: Person) => void; onAnswer: (text: string) => void; onReset: () => void; onBack: () => void }) {
+function Phone(props: { board: Board; step: Mobile; name: string; onPick: (name: string) => void; onAnswer: (text: string) => void; onReset: () => void; onBack: () => void }) {
+  const question = props.board.question;
   let body: ReactNode;
   if (props.step === "who") {
     body = (
       <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
         <h1 style={{ margin: "12px 0 4px", fontSize: 34, fontWeight: 700, letterSpacing: "-0.035em", lineHeight: 1.05 }}>Who are you?<br /><span className="mut">One tap is enough.</span></h1>
-        {(["Lena", "Tom", "Sara"] as Person[]).map((name) => (
+        {props.board.people.map(({ name, agent }) => (
           <button type="button" key={name} onClick={() => props.onPick(name)} style={{ display: "flex", alignItems: "center", gap: 14, width: "100%", minHeight: 64, padding: "10px 14px", borderRadius: 18, border: "1px solid var(--line)", background: "#fff", fontSize: 17, fontWeight: 600, color: "var(--ink)", textAlign: "left" }}>
-            <span className="av" style={{ width: 42, height: 42, background: P[name].c }}>{name[0]}</span>
-            <span style={{ flex: 1 }}>{name}<span className="mut" style={{ display: "block", fontSize: 13, fontWeight: 500 }}>with {P[name].agent}</span></span>
+            <span className="av" style={{ width: 42, height: 42, background: personColor(name) }}>{name[0]}</span>
+            <span style={{ flex: 1 }}>{name}<span className="mut" style={{ display: "block", fontSize: 13, fontWeight: 500 }}>with {agent}</span></span>
             <span className="mut">›</span>
           </button>
         ))}
         <p className="small mut" style={{ textAlign: "center" }}>No account, no password. Access through the QR code.</p>
       </div>
     );
-  } else if (props.step === "q" && !props.answered) {
+  } else if (props.step === "q" && question) {
     body = (
       <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-        <h1 style={{ marginTop: 8, fontSize: 28, fontWeight: 700, letterSpacing: "-0.03em", lineHeight: 1.1 }}>Hello {props.name}.<br /><span className="mut">OpenCode is waiting for an answer.</span></h1>
+        <h1 style={{ marginTop: 8, fontSize: 28, fontWeight: 700, letterSpacing: "-0.03em", lineHeight: 1.1 }}>Hello {props.name}.<br /><span className="mut">{question.asker} is waiting for an answer.</span></h1>
         <section style={{ background: "#fff", border: "2px solid var(--amber)", borderRadius: 24, padding: 20, display: "flex", flexDirection: "column", gap: 14, animation: "pulse 2.2s infinite" }}>
-          <span className="hl" style={{ alignSelf: "flex-start", fontSize: 13, padding: "5px 12px 5px 9px" }}><i style={{ width: 8, height: 8 }} />Reply drafts</span>
-          <p style={{ fontSize: 21, fontWeight: 600, lineHeight: 1.3 }}>{Q}</p>
-          <button type="button" className="btn dark" style={{ width: "100%", minHeight: 52, fontSize: 16 }} onClick={() => props.onAnswer(OPTS[0])}>{OPTS[0]}</button>
-          <button type="button" className="btn" style={{ width: "100%", minHeight: 52, fontSize: 16 }} onClick={() => props.onAnswer(OPTS[1])}>{OPTS[1]}</button>
+          <span className="hl" style={{ alignSelf: "flex-start", fontSize: 13, padding: "5px 12px 5px 9px" }}><i style={{ width: 8, height: 8 }} />{question.taskTitle}</span>
+          <p style={{ fontSize: 21, fontWeight: 600, lineHeight: 1.3 }}>{question.text}</p>
+          {question.options.map((option, index) => (
+            <button type="button" key={option} className={index === 0 ? "btn dark" : "btn"} style={{ width: "100%", minHeight: 52, fontSize: 16 }} onClick={() => props.onAnswer(option)}>{option}</button>
+          ))}
         </section>
+      </div>
+    );
+  } else if (props.step === "q") {
+    body = (
+      <div style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 18, textAlign: "center" }}>
+        <h1 style={{ fontSize: 28, fontWeight: 700, letterSpacing: "-0.03em" }}>Hello {props.name}.</h1>
+        <p style={{ fontSize: 16, color: "var(--mut2)", lineHeight: 1.45, maxWidth: 280 }}>Nothing is waiting for you right now. New questions from the agents show up here.</p>
+        <button type="button" className="btn" onClick={props.onReset}>Start over</button>
       </div>
     );
   } else {
@@ -710,7 +709,7 @@ function Phone(props: { answered: boolean; step: Mobile; name: Person; onPick: (
           <svg width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="#fff" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg>
         </div>
         <h1 style={{ fontSize: 30, fontWeight: 700, letterSpacing: "-0.03em" }}>Done.</h1>
-        <p style={{ fontSize: 16, color: "var(--mut2)", lineHeight: 1.45, maxWidth: 280 }}>OpenCode is continuing. Everyone on the team sees the answer immediately.</p>
+        <p style={{ fontSize: 16, color: "var(--mut2)", lineHeight: 1.45, maxWidth: 280 }}>Your answer is stored. The agent continues, and everyone on the team sees it immediately.</p>
         <button type="button" className="btn" onClick={props.onReset}>Start over</button>
       </div>
     );
@@ -723,8 +722,8 @@ function Phone(props: { answered: boolean; step: Mobile; name: Person; onPick: (
           <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
             <div className="logo" style={{ width: 30, height: 30 }}><Logo size={15} /></div>
             <div style={{ flex: 1 }}>
-              <p className="mut" style={{ fontSize: 12 }}>Property management Lindenhof</p>
-              <p style={{ fontSize: 15, fontWeight: 700 }}>Email module</p>
+              <p className="mut" style={{ fontSize: 12 }}>{props.board.client}</p>
+              <p style={{ fontSize: 15, fontWeight: 700 }}>{props.board.projectName}</p>
             </div>
             <span className="chip" style={{ background: "var(--sage)", color: "var(--greenInk)" }}><span style={{ width: 6, height: 6, borderRadius: "50%", background: "var(--greenInk)" }} />Live</span>
           </div>
@@ -737,46 +736,62 @@ function Phone(props: { answered: boolean; step: Mobile; name: Person; onPick: (
 
 function Manager(props: {
   topic: Mgr;
-  answered: boolean;
+  board: Board;
   text: string;
   setText: (value: string) => void;
   onTopic: (topic: Mgr) => void;
   onClose: () => void;
   onGo: (view: View) => void;
+  onTask: (id: string) => void;
   onPing: () => void;
   onAsk: () => void;
 }) {
+  const { board } = props;
+  const question = board.question;
+  const working = board.agents.filter((agent) => agent.online && agent.status === "in_progress");
+  const online = board.agents.filter((agent) => agent.online);
+  const stuck = board.tasks.filter((task) => task.st === "needs_input");
+  const unstaffed = board.tasks.filter((task) => task.st === "up_next" && task.agent === "no agent");
   const topics: { id: Mgr; label: string }[] = [
     { id: "who", label: "Who is working on what?" },
     { id: "stuck", label: "Where is it stuck?" },
-    { id: "agents", label: "Tom's agents" },
-    { id: "status", label: "Lindenhof status" },
+    { id: "agents", label: "Running agents" },
+    { id: "status", label: `${board.client} status` },
   ];
+  type Row = { title: string; detail: string; color: string; open: () => void };
+  const agentRow = (agent: Board["agents"][number]): Row => ({
+    title: `${agent.owner} · ${agent.kind}`,
+    detail: `${agent.task} · “${agent.now}”`,
+    color: agent.online ? ST[agent.status].dot : "#C9CCCF",
+    open: () => (agent.taskId ? props.onTask(agent.taskId) : props.onGo("projekt")),
+  });
+  const taskRow = (task: Board["tasks"][number], detail: string): Row => ({
+    title: task.title,
+    detail,
+    color: ST[task.st].dot,
+    open: () => props.onTask(task.id),
+  });
   const intro =
     props.topic === "who"
-      ? "Three people are online, and two agents are working right now:"
+      ? `${board.people.length} people on the team, ${working.length} ${working.length === 1 ? "agent is" : "agents are"} working right now:`
       : props.topic === "stuck"
-        ? props.answered
-          ? "Nothing is stuck right now. One note:"
-          : "One place needs a person right now:"
+        ? stuck.length === 0
+          ? unstaffed.length === 0 ? "Nothing is stuck right now." : "Nothing is stuck right now. One note:"
+          : "These places need a person right now:"
         : props.topic === "agents"
-          ? "Tom has one agent running:"
-          : `Email module for Property management Lindenhof: 1 of 4 tasks done. The mailbox is connected, sorting is running, ${props.answered ? "and the reply drafts are moving again." : "and the reply drafts are waiting for a decision from Sara."}`;
-  const rows =
+          ? online.length === 0 ? "No agent is online right now." : `${online.length} ${online.length === 1 ? "agent is" : "agents are"} online:`
+          : `${board.projectName} for ${board.client}: ${board.done} of ${board.total} tasks done. ${question ? `${question.asker} is waiting for an answer from ${question.askedOf}.` : "No question is open."}`;
+  const rows: Row[] =
     props.topic === "who"
-      ? [
-          ["Tom · Claude Code", "Sorting tenant emails, writing the sorting rules right now", "#1E4954", "aufgabe" as View],
-          ["Sara · OpenCode", props.answered ? "Reply drafts, continuing with Sara's answer" : "Reply drafts, waiting 2 min for Sara's answer", props.answered ? "#1E4954" : "#C98A2B", "aufgabe" as View],
-          ["Lena · Grok Build", "Mailbox done, waiting for the next task", "#5E8A6B", "aufgabe" as View],
-        ]
+      ? board.agents.map(agentRow)
       : props.topic === "stuck"
         ? [
-            ...(props.answered ? [] : [["Reply drafts (Sara, OpenCode)", "Question: forward repair requests, or write a draft?", "#C98A2B", "aufgabe" as View]]),
-            ["Test with 50 real tenant emails", "No agent assigned yet. Lena's agent is free.", "#8A8F94", "projekt" as View],
+            ...stuck.map((task) => taskRow(task, question?.taskId === task.id ? `Question: ${question.text}` : task.note)),
+            ...unstaffed.map((task) => taskRow(task, "No agent assigned yet.")),
           ]
         : props.topic === "agents"
-          ? [["Claude Code", "Online · Task: sort tenant emails · “Writing the sorting rules”", "#5E8A6B", "aufgabe" as View]]
-          : [["Open project", "Board, agents and open questions", "#1E4954", "projekt" as View]];
+          ? online.map(agentRow)
+          : [{ title: "Open project", detail: "Board, agents and open questions", color: "#1E4954", open: () => props.onGo("projekt") }];
   const label = topics.find((item) => item.id === props.topic)?.label;
   return (
     <div className="drawer" role="dialog" aria-modal="true" aria-label="Project manager">
@@ -798,16 +813,16 @@ function Manager(props: {
         <div style={{ alignSelf: "flex-end", maxWidth: "80%", background: "var(--ink)", color: "#fff", padding: "10px 14px", borderRadius: "18px 18px 4px 18px", fontSize: 15 }}>{label}</div>
         <div style={{ background: "#fff", borderRadius: "18px 18px 18px 4px", padding: 16, boxShadow: "0 1px 3px rgba(0,0,0,.06)", display: "flex", flexDirection: "column", gap: 12 }}>
           <p style={{ fontSize: 15, lineHeight: 1.45 }}>{intro}</p>
-          {rows.map(([title, detail, color, next]) => (
-            <button type="button" key={title} onClick={() => props.onGo(next as View)} style={{ display: "flex", alignItems: "center", gap: 12, padding: "10px 12px", background: "var(--bg)", borderRadius: 12, border: 0, textAlign: "left", color: "var(--ink)" }}>
-              <span style={{ width: 8, height: 8, borderRadius: "50%", flex: "none", background: color }} />
-              <span style={{ flex: 1 }}><b style={{ display: "block", fontSize: 14 }}>{title}</b><span className="mut" style={{ fontSize: 13 }}>{detail}</span></span>
+          {rows.map((row) => (
+            <button type="button" key={row.title} onClick={row.open} style={{ display: "flex", alignItems: "center", gap: 12, padding: "10px 12px", background: "var(--bg)", borderRadius: 12, border: 0, textAlign: "left", color: "var(--ink)" }}>
+              <span style={{ width: 8, height: 8, borderRadius: "50%", flex: "none", background: row.color }} />
+              <span style={{ flex: 1 }}><b style={{ display: "block", fontSize: 14 }}>{row.title}</b><span className="mut" style={{ fontSize: 13 }}>{row.detail}</span></span>
               <span className="mut">›</span>
             </button>
           ))}
-          {props.topic === "stuck" && !props.answered ? <button type="button" className="btn" style={{ alignSelf: "flex-start", background: "var(--tealBg)", color: "var(--teal)", minHeight: 40 }} onClick={props.onPing}><Bell />Ping Sara</button> : null}
+          {props.topic === "stuck" && question ? <button type="button" className="btn" style={{ alignSelf: "flex-start", background: "var(--tealBg)", color: "var(--teal)", minHeight: 40 }} onClick={props.onPing}><Bell />Ping {question.askedOf}</button> : null}
         </div>
-        <p className="mut" style={{ fontSize: 12 }}>Status: live, last updated 4 s ago</p>
+        <p className="mut" style={{ fontSize: 12 }}>Status: live, refreshes every 3 s</p>
       </div>
       <form onSubmit={(event) => { event.preventDefault(); props.onAsk(); }} style={{ padding: "14px 16px 18px", borderTop: "1px solid var(--line)", display: "flex", gap: 8, alignItems: "center" }}>
         <label htmlFor="m" className="sr">Question for the project manager</label>
@@ -933,9 +948,13 @@ function Chip({ k, text }: { k: Status; text?: string }) {
   return <span className="chip" style={{ background: ST[k].bg, color: ST[k].fg }}>{text || ST[k].label}</span>;
 }
 
-function Av({ name, small, online = true }: { name: Person; small?: boolean; online?: boolean }) {
+function personColor(name: string) {
+  return name in P ? P[name as Person].c : "#8A8F94";
+}
+
+function Av({ name, small, online = true }: { name: string; small?: boolean; online?: boolean }) {
   return (
-    <div className={`av ${small ? "s" : ""}`} style={{ background: P[name].c }}>
+    <div className={`av ${small ? "s" : ""}`} style={{ background: personColor(name) }}>
       {name[0]}
       {online ? <span className="on-dot" /> : null}
     </div>

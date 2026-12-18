@@ -8,7 +8,14 @@ export type CreateTask = components["schemas"]["CreateTask"];
 export type UpdateTask = components["schemas"]["UpdateTask"];
 export type AnswerQuestion = components["schemas"]["AnswerQuestion"];
 
-export const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+const PUBLIC_API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+
+// On the server (e.g. inside Docker) the API can live at a different address
+// than the one the browser uses. API_INTERNAL_URL is read at runtime.
+export const API_URL =
+  typeof window === "undefined"
+    ? (process.env.API_INTERNAL_URL ?? PUBLIC_API_URL)
+    : PUBLIC_API_URL;
 
 export const PROJECT_ID = "00000000-0000-0000-0000-000000000001";
 
@@ -54,4 +61,14 @@ export async function answerQuestion(
     body: JSON.stringify(body),
   });
   return readJson<Question>(response, "POST /answer");
+}
+
+export async function postChat(message: string): Promise<string> {
+  const response = await fetch(`${API_URL}/chat`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ message }),
+  });
+  const body = await readJson<{ reply: string }>(response, "POST /chat");
+  return body.reply;
 }

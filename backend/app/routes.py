@@ -1,10 +1,12 @@
-"""HTTP endpoints. They validate with the contract and call db.py only."""
+"""HTTP endpoints. They validate with the contract and call db.py or the manager."""
 
+import os
 from uuid import UUID
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, HTTPException, Query
 
 from app import db
+from app.manager import ChatIn, ChatOut, chat
 from app.schemas import (
     AgentHealthReport,
     AnswerQuestion,
@@ -43,6 +45,21 @@ def post_answer(question_id: UUID, body: AnswerQuestion) -> Question:
 @router.post("/agents/{agent_id}/notes", response_model=Note)
 def post_note(agent_id: UUID, body: SendNote) -> Note:
     return db.add_note(agent_id, body)
+
+
+@router.post("/chat", response_model=ChatOut)
+async def post_chat(body: ChatIn) -> ChatOut:
+    if not body.message.strip():
+        raise HTTPException(status_code=400, detail="message is empty")
+    try:
+        reply = await chat(body.message)
+    except Exception as exc:
+        secret = os.environ.get("XAI_API_KEY", "")
+        detail = str(exc)
+        if secret and secret in detail:
+            detail = detail.replace(secret, "…")
+        raise HTTPException(status_code=502, detail=detail) from exc
+    return ChatOut(reply=reply)
 
 
 @router.get("/health/agents", response_model=AgentHealthReport)
