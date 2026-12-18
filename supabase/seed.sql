@@ -1,6 +1,6 @@
 -- Lindenhof demo. Ids match backend/app/fixtures.py.
 -- One token per agent (agent_tokens.agent_id is the primary key).
--- lena-grok, tom-claude, phase-1 (Sara's OpenCode, what the MCP tools send today), mock.
+-- grok-build-lena, claude-code-tom, sara-opencode, mock-agent.
 -- Run supabase/migrations/0001_init.sql first. scripts/reset.py does both.
 
 insert into public.projects (id, name, client, client_request) values (
@@ -54,7 +54,7 @@ insert into public.events (id, project_id, type, task_id, actor_person_id, actor
 select setval(pg_get_serial_sequence('public.events', 'id'), (select max(id) from public.events));
 
 insert into public.agent_tokens (token, agent_id) values
-  ('lena-grok', '00000000-0000-0000-0000-000000000021'),
-  ('tom-claude', '00000000-0000-0000-0000-000000000022'),
-  ('phase-1', '00000000-0000-0000-0000-000000000023'),
-  ('mock', '00000000-0000-0000-0000-000000000024');
+  ('grok-build-lena', '00000000-0000-0000-0000-000000000021'),
+  ('claude-code-tom', '00000000-0000-0000-0000-000000000022'),
+  ('sara-opencode', '00000000-0000-0000-0000-000000000023'),
+  ('mock-agent', '00000000-0000-0000-0000-000000000024');

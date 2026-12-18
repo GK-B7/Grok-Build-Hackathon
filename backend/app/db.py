@@ -531,8 +531,7 @@ def next_task_for_agent(agent_id: UUID) -> Task | None:
     if not rows:
         return None
     task = _task(rows[0])
-    _claim_task(task.id, agent_id)
-    return task
+    return set_task_status(task.id, TaskStatus.in_progress, agent_id)
 
 
 def finish_task(task_id: UUID, summary: str, agent_id: UUID) -> Task:

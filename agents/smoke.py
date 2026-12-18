@@ -1,7 +1,7 @@
 """Call the agent tools as Sara's OpenCode agent, then with a bad token.
 
 Run the API first. MCP_URL defaults to http://localhost:8000/mcp.
-Sara's seeded token is phase-1. Any other token is unknown.
+Sara's seeded token is sara-opencode. Any other token is unknown.
 """
 
 import asyncio
@@ -15,7 +15,7 @@ from fastmcp import Client
 
 MCP_URL = os.environ.get("MCP_URL", "http://localhost:8000/mcp")
 API_URL = MCP_URL.removesuffix("/").removesuffix("/mcp")
-SARA_TOKEN = os.environ.get("AGENT_TOKEN", "phase-1")
+SARA_TOKEN = os.environ.get("AGENT_TOKEN", "sara-opencode")
 WRONG_TOKEN = "not-a-real-token"
 SARA_ID = "00000000-0000-0000-0000-000000000013"
 AGENT_ID = "00000000-0000-0000-0000-000000000023"

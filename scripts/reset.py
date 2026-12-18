@@ -4,7 +4,7 @@ Uses the Supabase API (SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY, or
 SUPABASE_SECRET_KEY). Safe to run any number of times. Does not print secrets.
 
 The ids match backend/app/fixtures.py. The live agent_tokens table allows one
-token per agent. Tokens: lena-grok, tom-claude, phase-1 (Sara's OpenCode), mock.
+token per agent: grok-build-lena, claude-code-tom, sara-opencode, mock-agent.
 """
 
 import os
@@ -246,10 +246,10 @@ def _seed(sb) -> None:
     ).execute()
     sb.table("agent_tokens").insert(
         [
-            {"token": "lena-grok", "agent_id": GROK},
-            {"token": "tom-claude", "agent_id": CLAUDE},
-            {"token": "phase-1", "agent_id": OPENCODE},
-            {"token": "mock", "agent_id": MOCK},
+            {"token": "grok-build-lena", "agent_id": GROK},
+            {"token": "claude-code-tom", "agent_id": CLAUDE},
+            {"token": "sara-opencode", "agent_id": OPENCODE},
+            {"token": "mock-agent", "agent_id": MOCK},
         ]
     ).execute()
 
