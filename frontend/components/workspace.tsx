@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { answerQuestion, getProjectView, postChat, type ProjectView } from "@/lib/api";
 import { boardFrom } from "@/lib/board";
 import { QuorumApp } from "@/components/quorum-app";
@@ -13,6 +13,7 @@ type Turn = { role: "user" | "manager"; text: string };
 
 export function Workspace({ initial }: Props) {
   const [view, setView] = useState(initial);
+  const board = useMemo(() => boardFrom(view), [view]);
   const [error, setError] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState("");
@@ -21,7 +22,9 @@ export function Workspace({ initial }: Props) {
 
   async function reload() {
     try {
-      setView(await getProjectView(initial.project.id));
+      const next = await getProjectView(initial.project.id);
+      // Same data: keep the old object so the screen does not redraw.
+      setView((current) => (JSON.stringify(current) === JSON.stringify(next) ? current : next));
       setError(null);
     } catch {
       setError("Could not reload the project from the API.");
@@ -75,7 +78,7 @@ export function Workspace({ initial }: Props) {
         </p>
       ) : null}
       <QuorumApp
-        board={boardFrom(view)}
+        board={board}
         answered={view.open_questions.length === 0}
         onAnswer={(text) => void onAnswer(text)}
       />

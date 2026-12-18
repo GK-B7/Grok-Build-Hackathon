@@ -105,6 +105,8 @@ export function destinationFor(href: string, text: string, client = "") {
   const path = file ? HASH_PATH[file[1]] || "" : raw.split("#")[0];
   const hash = file?.[2] || (raw.includes("#") ? raw.split("#")[1] : "");
 
+  // A task card links to its own task; its text also names the person.
+  if (raw.startsWith("/tasks?")) return raw;
   if (/^reports/i.test(text.trim())) return "/reports";
   if (/all agents/i.test(text)) return "/team";
   if (/Tom/.test(text) && /Claude Code/.test(text)) return "/team/tom";

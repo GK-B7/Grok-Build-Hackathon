@@ -38,6 +38,9 @@ const PERSON_COLOR: Record<string, string> = {
 
 const OFFLINE_CHIP: [string, string, string] = ["#EEEEF0", "#8A8F94", "Offline"];
 const OFFLINE_NOW = "Agent is not running";
+const LIVE = "#5E8A6B";
+const LIVE_RING = `0 0 0 2px ${LIVE}`;
+const IDLE_DOT = "#C9CCCF";
 
 const STATUS_CHIP: Record<BoardTask["st"], [string, string, string]> = {
   up_next: ["#EEEEF0", "#48484A", "Up next"],
@@ -51,6 +54,12 @@ function questionFields(board: Board) {
   const online = board.agents.filter((agent) => agent.online).length;
   return {
     onlineCount: online,
+    av: Object.fromEntries(
+      ["Lena", "Tom", "Sara"].map((owner) => {
+        const up = board.agents.some((agent) => agent.owner === owner && agent.online);
+        return [owner[0], { dot: up ? LIVE : IDLE_DOT, op: up ? 1 : 0.4 }];
+      }),
+    ),
     onlineText: onlineText(online),
     questionText: question?.text ?? "No open question.",
     questionMeta: question
@@ -76,6 +85,7 @@ function questionFields(board: Board) {
 function taskCard(task: BoardTask) {
   const chip = STATUS_CHIP[task.st];
   return {
+    id: task.id,
     title: task.title,
     person: task.person,
     agent: task.agent,
@@ -84,8 +94,32 @@ function taskCard(task: BoardTask) {
     note: task.note,
     noteBg: chip[0],
     noteFg: chip[1],
-    shadow: task.st === "needs_input" ? "0 0 0 2px #C98A2B" : "0 1px 2px rgba(0,0,0,.06)",
+    shadow: task.st === "needs_input" ? "0 0 0 2px #C98A2B" : task.live ? LIVE_RING : "0 1px 2px rgba(0,0,0,.06)",
   };
+}
+
+/** The task picked on the board, from /tasks?task=<id>. */
+function selectedTask(board: Board) {
+  if (typeof window === "undefined") return undefined;
+  const id = new URLSearchParams(window.location.search).get("task");
+  return id ? board.tasks.find((task) => task.id === id) : undefined;
+}
+
+function agentOnline(agent: Board["agents"][number] | undefined) {
+  if (!agent) return "No agent";
+  return agent.online ? `Yes · ${agent.seen}` : `No · last seen ${agent.seen}`;
+}
+
+function taskEvents(events: Board["events"]) {
+  return events.map((event) => {
+    const split = event.text.split(": ");
+    return {
+      t: event.time,
+      who: split.length > 1 ? split[0] : "Project",
+      text: split.length > 1 ? split.slice(1).join(": ") : event.text,
+      c: event.color,
+    };
+  });
 }
 
 function applyBoard(name: string, vals: Scope, board: Board | null): Scope {
@@ -104,6 +138,8 @@ function applyBoard(name: string, vals: Scope, board: Board | null): Scope {
           color: PERSON_COLOR[agent.owner] ?? "#1E4954",
           agent: agent.kind,
           doing: agent.online ? agent.now : OFFLINE_NOW,
+          dot: agent.online ? LIVE : IDLE_DOT,
+          ring: agent.online ? LIVE_RING : "none",
           bg: chip[0],
           fg: chip[1],
           status: chip[2],
@@ -130,7 +166,8 @@ function applyBoard(name: string, vals: Scope, board: Board | null): Scope {
       agents: board.agents.map((agent) => ({
         kind: agent.kind,
         owner: agent.owner,
-        dot: agent.online ? "#5E8A6B" : "#C9CCCF",
+        dot: agent.online ? LIVE : IDLE_DOT,
+        ring: agent.online ? LIVE_RING : "none",
         task: agent.task,
         now: agent.online ? agent.now : OFFLINE_NOW,
         seen: agent.seen,
@@ -138,6 +175,30 @@ function applyBoard(name: string, vals: Scope, board: Board | null): Scope {
     };
   }
   if (name === "Aufgabe") {
+    const picked = selectedTask(board);
+    if (picked) {
+      const chip = STATUS_CHIP[picked.st];
+      const agent = board.agents.find((item) => item.taskId === picked.id);
+      const asks = board.question?.taskId === picked.id;
+      return {
+        ...vals,
+        ...shared,
+        taskTitle: picked.title,
+        taskMeta: `${picked.person} with ${picked.agent}`,
+        open: asks,
+        showQ: asks,
+        stLabel: chip[2],
+        stBg: chip[0],
+        stFg: chip[1],
+        agentOnline: agentOnline(agent),
+        nowText: agent
+          ? `${agent.kind}: “${agent.online ? agent.now : OFFLINE_NOW}”`
+          : picked.st === "done"
+            ? "This task is done."
+            : "No agent is working on this task.",
+        events: taskEvents(board.events.filter((event) => event.taskId === picked.id)),
+      };
+    }
     const focus = board.question
       ? board.agents.find((agent) => agent.task === board.question?.taskTitle)
       : board.agents.find((agent) => agent.task !== "No task");
@@ -147,16 +208,9 @@ function applyBoard(name: string, vals: Scope, board: Board | null): Scope {
       stLabel: board.question ? "Needs input" : "In progress",
       stBg: board.question ? "#F3E9D6" : "#DEE3E2",
       stFg: board.question ? "#7A4E12" : "#1E4954",
+      agentOnline: agentOnline(focus),
       nowText: focus ? `${focus.kind}: “${focus.now}”` : "No agent is waiting.",
-      events: board.events.map((event) => {
-        const split = event.text.split(": ");
-        return {
-          t: event.time,
-          who: split.length > 1 ? split[0] : "Project",
-          text: split.length > 1 ? split.slice(1).join(": ") : event.text,
-          c: event.color,
-        };
-      }),
+      events: taskEvents(board.events),
     };
   }
   if (name === "Manager") {
@@ -513,9 +567,14 @@ export function QuorumApp({
     if (next) router.replace(next);
   }, [router]);
 
+  // Declared before the build effect so the first build already has live data.
+  useEffect(() => {
+    liveBoard = board;
+    redraw.current?.();
+  }, [answered, board]);
+
   useEffect(() => {
     if (mobile || extra) return;
-    liveBoard = board;
     const root = stage.current;
     if (!root) return;
     let inst: (DCLogic & { renderVals?: () => Scope }) | null = null;
@@ -647,12 +706,7 @@ export function QuorumApp({
       document.getElementById("quorum-page")?.remove();
       document.body.style.background = "";
     };
-  }, [mobile, extra, pathname, router, board]);
-
-  useEffect(() => {
-    liveBoard = board;
-    redraw.current?.();
-  }, [answered, board]);
+  }, [mobile, extra, pathname, router]);
 
   if (mobile) return <QuorumMobile answered={answered} onAnswer={onAnswer} pathname={pathname} online={board.agents.filter((agent) => agent.online).length} />;
   if (extra) return <QuorumExtra pathname={pathname} answered={answered} />;

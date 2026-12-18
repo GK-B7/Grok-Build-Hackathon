@@ -8,6 +8,8 @@ export type BoardTask = {
   agent: string;
   st: TaskStatus;
   note: string;
+  /** An agent is running and working on this task right now. */
+  live: boolean;
 };
 
 export type BoardAgent = {
@@ -24,6 +26,7 @@ export type BoardAgent = {
 
 export type BoardEvent = {
   id: string;
+  taskId: string | null;
   time: string;
   text: string;
   color: string;
@@ -83,6 +86,7 @@ export function boardFrom(view: ProjectView): Board {
       person,
       agent: agent ? kindLabel(agent.kind) : "no agent",
       st: task.status,
+      live: Boolean(agent?.online) && task.status === "in_progress",
       note:
         task.status === "needs_input"
           ? `Needs input from ${person}`
@@ -124,6 +128,7 @@ export function boardFrom(view: ProjectView): Board {
     const detail = eventDetail(event.payload);
     return {
       id: String(event.id),
+      taskId: event.task_id ?? null,
       time: formatWhen(event.created_at).split(", ").pop() ?? "",
       text: detail ? `${who}: ${detail}` : `${who}: ${event.type.replaceAll("_", " ")}`,
       color: EVENT_COLOR[event.type],
