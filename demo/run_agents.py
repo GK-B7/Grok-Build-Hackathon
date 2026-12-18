@@ -134,7 +134,11 @@ def build_agent(persona: Persona, model: str | None) -> Agent[Deps, str]:
             )
 
         say(persona, f"→ {name} {DIM}{_brief(args)}")
-        result = await call_tool(name, args)
+        try:
+            result = await call_tool(name, args)
+        except Exception as exc:
+            say(persona, f"  ✗ {name} failed: {exc}")
+            raise
         data = _as_dict(result)
         while name in ("ask_question", "wait_for_next_task") and data.get("status") == "call_again":
             say(persona, f"  ← {name}: call_again, still waiting", dim=True)
