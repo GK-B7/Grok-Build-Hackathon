@@ -1,7 +1,12 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useSyncExternalStore } from "react";
+import { usePathname, useRouter } from "next/navigation";
 import data from "@/lib/quorum-data.json";
+import { QuorumMobile } from "@/components/quorum-mobile";
+import { QuorumExtra } from "@/components/quorum-extra";
+import { designPage, extraKind, hashToPath } from "@/lib/quorum-routes";
+import { answerFor, applyFixes, closeOpenDialog, focusDialog, memberFromName, type PingMember, type QuoTurn } from "@/lib/quorum-fixes";
 
 type Scope = Record<string, unknown>;
 
@@ -223,6 +228,8 @@ function morph(current: Node, next: Node) {
   for (let i = before.length - 1; i >= after.length; i--) current.removeChild(before[i]);
 }
 
+let afterRender: ((root: HTMLElement | ShadowRoot) => void) | null = null;
+
 function renderInto(name: string, inst: DCLogic & { renderVals?: () => Scope }, root: HTMLElement | ShadowRoot, withCss: boolean, onClick: (event: Event, el: Host) => void) {
   let vals: Scope = {};
   try {
@@ -247,9 +254,12 @@ function renderInto(name: string, inst: DCLogic & { renderVals?: () => Scope }, 
     kid.__render = () => renderInto(kid.__name || "", kid, shadow, true, onClick);
     kid.__render();
   });
+  afterRender?.(root);
 }
 
-function pageName() {
+function pageName(pathname: string) {
+  const fromPath = designPage(pathname);
+  if (fromPath && design.C[fromPath]) return fromPath;
   const name = window.location.hash.slice(1).split("#")[0];
   return design.C[name] ? name : "Main";
 }
@@ -267,23 +277,52 @@ function answerFromClick(event: Event) {
   return "";
 }
 
+function subscribeMobile(onChange: () => void) {
+  const media = window.matchMedia("(max-width: 800px)");
+  media.addEventListener("change", onChange);
+  return () => media.removeEventListener("change", onChange);
+}
+
+function mobileSnapshot() {
+  return window.matchMedia("(max-width: 800px)").matches;
+}
+
 export function QuorumApp({ answered, onAnswer }: { answered: boolean; onAnswer: (text: string) => void }) {
+  const mobile = useSyncExternalStore(subscribeMobile, mobileSnapshot, () => false);
+  const pathname = usePathname() || "/";
+  const router = useRouter();
   const stage = useRef<HTMLDivElement>(null);
   const answeredRef = useRef(answered);
   const answerRef = useRef(onAnswer);
   const redraw = useRef<(() => void) | null>(null);
+  const extra = extraKind(pathname);
   useEffect(() => {
     answeredRef.current = answered;
     answerRef.current = onAnswer;
   }, [answered, onAnswer]);
 
   useEffect(() => {
+    const next = hashToPath(window.location.hash);
+    if (next) router.replace(next);
+  }, [router]);
+
+  useEffect(() => {
+    if (mobile || extra) return;
     const root = stage.current;
     if (!root) return;
     let inst: (DCLogic & { renderVals?: () => Scope }) | null = null;
+    const fix = {
+      answered: answeredRef.current,
+      ping: null as PingMember | null,
+      quo: null as QuoTurn | null,
+      urgency: "Soon",
+    };
+    let lastFocus: HTMLElement | null = null;
+    let overlayOpen = false;
 
     function applyAnswered() {
       if (!inst) return;
+      fix.answered = answeredRef.current;
       if (answeredRef.current) {
         inst.state = { ...inst.state, answered: true, done: true };
       } else if (inst.state.answered || inst.state.done) {
@@ -294,8 +333,30 @@ export function QuorumApp({ answered, onAnswer }: { answered: boolean; onAnswer:
       }
     }
 
+    function openQuo(question: string) {
+      fix.quo = answerFor(question, answeredRef.current);
+      inst?.setState({ ov: "manager" });
+    }
+
+    function askQuo(question: string) {
+      fix.quo = answerFor(question, answeredRef.current);
+      inst?.__render?.();
+    }
+
+    function runFixes() {
+      if (!root) return;
+      applyFixes(root, fix, { openQuo, askQuo });
+      const open = Boolean(root.querySelector("[role='dialog']"));
+      if (open && !overlayOpen) {
+        lastFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        window.setTimeout(() => focusDialog(root), 0);
+      }
+      if (!open && overlayOpen) lastFocus?.focus();
+      overlayOpen = open;
+    }
+
     function show() {
-      const name = pageName();
+      const name = pageName(pathname);
       const page = design.C[name];
       let style = document.getElementById("quorum-page");
       if (!style) {
@@ -321,6 +382,7 @@ export function QuorumApp({ answered, onAnswer }: { answered: boolean; onAnswer:
         const text = answerFromClick(event);
         if (text) answerRef.current(text);
       };
+      afterRender = () => runFixes();
       inst.__render = () => {
         applyAnswered();
         renderInto(name, inst!, root!, false, onClick);
@@ -328,37 +390,62 @@ export function QuorumApp({ answered, onAnswer }: { answered: boolean; onAnswer:
       redraw.current = () => inst?.__render?.();
       inst.__render();
       document.title = `${page.title} · Quorum`;
-      window.scrollTo(0, 0);
+      const hash = window.location.hash.slice(1);
+      if (hash) window.setTimeout(() => document.getElementById(hash)?.scrollIntoView(), 0);
+      else window.scrollTo(0, 0);
     }
 
     function onDocClick(event: MouseEvent) {
-      const link = event.composedPath().find((node) => node instanceof HTMLAnchorElement) as HTMLAnchorElement | undefined;
-      const href = link?.getAttribute("href") || "";
-      const match = href.match(/^([A-Za-z0-9_-]+)\.dc\.html(?:#(.*))?$/);
-      if (!match || !design.C[match[1]]) return;
-      event.preventDefault();
-      const next = `#${match[1]}`;
-      if (window.location.hash === next) show();
-      else window.location.hash = match[1];
-      if (match[2]) {
-        window.setTimeout(() => document.getElementById(match[2])?.scrollIntoView(), 0);
+      const path = event.composedPath();
+      const button = path.find((node) => node instanceof HTMLButtonElement) as HTMLButtonElement | undefined;
+      const pingName = button?.getAttribute("aria-label") || "";
+      if (pingName.startsWith("Ping ")) {
+        fix.ping = memberFromName(pingName.slice(5), answeredRef.current);
+      } else if (button && (button.textContent || "").includes("Ping the team")) {
+        fix.ping = memberFromName("Sara", answeredRef.current);
+      } else if (button && (button.textContent || "").trim() === "Ping Sara") {
+        fix.ping = memberFromName("Sara", answeredRef.current);
       }
+      const chip = button ? (button.textContent || "").replace(/\s+/g, " ").trim() : "";
+      if (chip && ["Who is working on what?", "Where are we stuck?", "Which agents is Tom running?", "Lindenhof status in 3 sentences", "Ask Quo"].some((label) => chip.includes(label) || label === chip)) {
+        fix.quo = answerFor(chip === "Ask Quo" || chip.includes("your project manager") ? "Who is working on what?" : chip, answeredRef.current);
+      }
+      const link = path.find((node) => node instanceof HTMLAnchorElement) as HTMLAnchorElement | undefined;
+      const href = link?.getAttribute("href") || "";
+      if (href === "#qr") {
+        event.preventDefault();
+        inst?.setState({ ov: "qr" });
+        return;
+      }
+      if (!href.startsWith("/") || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || link?.target === "_blank") return;
+      event.preventDefault();
+      router.push(href);
+    }
+
+    function onKey(event: KeyboardEvent) {
+      if (event.key !== "Escape" || !root) return;
+      if (!root.querySelector("[role='dialog']")) return;
+      event.preventDefault();
+      closeOpenDialog(root);
     }
 
     show();
-    window.addEventListener("hashchange", show);
-    document.addEventListener("click", onDocClick);
+    document.addEventListener("click", onDocClick, true);
+    window.addEventListener("keydown", onKey);
     return () => {
-      window.removeEventListener("hashchange", show);
-      document.removeEventListener("click", onDocClick);
+      afterRender = null;
+      document.removeEventListener("click", onDocClick, true);
+      window.removeEventListener("keydown", onKey);
       document.getElementById("quorum-page")?.remove();
       document.body.style.background = "";
     };
-  }, []);
+  }, [mobile, extra, pathname, router]);
 
   useEffect(() => {
     redraw.current?.();
   }, [answered]);
 
+  if (mobile) return <QuorumMobile answered={answered} onAnswer={onAnswer} pathname={pathname} />;
+  if (extra) return <QuorumExtra pathname={pathname} answered={answered} />;
   return <div ref={stage} />;
 }
