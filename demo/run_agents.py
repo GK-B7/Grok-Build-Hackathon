@@ -21,7 +21,7 @@ import argparse
 import asyncio
 import os
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -82,6 +82,8 @@ class Deps:
     # What this run has done so far, so the harness can keep an LLM on track.
     has_task: bool = False
     finished: bool = False
+    # question ids the server handed out; a model must not invent one.
+    question_ids: set[str] = field(default_factory=set)
 
 
 def say(persona: Persona, text: str, dim: bool = False) -> None:
@@ -133,6 +135,10 @@ def build_agent(persona: Persona, model: str | None) -> Agent[Deps, str]:
                 "and call finish_task first."
             )
 
+        if name == "ask_question" and args.get("question_id"):
+            if str(args["question_id"]) not in deps.question_ids:
+                args = {k: v for k, v in args.items() if k != "question_id"}
+
         say(persona, f"→ {name} {DIM}{_brief(args)}")
         try:
             result = await call_tool(name, args)
@@ -151,6 +157,8 @@ def build_agent(persona: Persona, model: str | None) -> Agent[Deps, str]:
             say(persona, f"  ← {name}: {data['status']}", dim=True)
         if name == "ask_question" and data.get("answer"):
             say(persona, f"  ← answer: {data['answer']}")
+        if data.get("question_id"):
+            deps.question_ids.add(str(data["question_id"]))
         if name == "get_my_task":
             deps.has_task = bool(data.get("task"))
         if name == "finish_task" and data.get("ok"):
@@ -250,7 +258,7 @@ async def main() -> None:
     )
     parser.add_argument(
         "--model",
-        default=os.environ.get("DEMO_MODEL"),
+        default=os.environ.get("DEMO_MODEL") or None,
         help="A real model to drive the agents, e.g. xai:grok-4-1-fast-non-reasoning. Default: scripted.",
     )
     parser.add_argument("--once", action="store_true", help="Stop each agent after one task")

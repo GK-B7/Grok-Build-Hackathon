@@ -1,0 +1,67 @@
+# The app: API + MCP server and the web UI.
+#   docker compose up --build -d
+#   web  http://localhost:3000
+#   api  http://localhost:8000 (docs at /docs), MCP at http://localhost:8000/mcp
+# Tools (run once, on demand):
+#   docker compose run --rm reset   # reload the Lindenhof seed
+#   docker compose run --rm smoke   # MCP smoke test
+# Demo agents live in docker-compose.agents.yml.
+name: btt
+
+services:
+  api:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    image: btt-api
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000}
+    ports:
+      - "8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/docs')"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  web:
+    build:
+      context: frontend
+      args:
+        # The API address the browser uses.
+        NEXT_PUBLIC_API_URL: ${PUBLIC_API_URL:-http://localhost:8000}
+    image: btt-web
+    environment:
+      # The API address the Next.js server uses, inside the compose network.
+      API_INTERNAL_URL: http://api:8000
+    ports:
+      - "3000:3000"
+    depends_on:
+      api:
+        condition: service_healthy
+
+  reset:
+    image: btt-api
+    profiles: [tools]
+    env_file:
+      - path: .env
+        required: false
+    working_dir: /app/backend
+    command: ["python", "../scripts/reset.py"]
+    depends_on:
+      api:
+        condition: service_healthy
+
+  smoke:
+    image: btt-api
+    profiles: [tools]
+    environment:
+      MCP_URL: http://api:8000/mcp
+    working_dir: /app/backend
+    command: ["python", "../agents/smoke.py"]
+    depends_on:
+      api:
+        condition: service_healthy

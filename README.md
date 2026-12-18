@@ -45,6 +45,34 @@ cd backend
 uv run python ../scripts/reset.py
 ```
 
+## Run with Docker
+
+The app (API + MCP server, and the web UI) runs from `docker-compose.yml`. It reads `.env` for the Supabase keys.
+
+```bash
+docker compose up --build -d          # web :3000, API :8000, MCP :8000/mcp
+docker compose run --rm reset         # reload the Lindenhof seed
+docker compose run --rm smoke         # MCP smoke test
+docker compose down
+```
+
+Each demo agent runs in its own container from `docker-compose.agents.yml`. The agents join the app's network and call `http://api:8000/mcp`. Start the app first, then run one agent per terminal:
+
+```bash
+docker compose -f docker-compose.agents.yml up tom
+docker compose -f docker-compose.agents.yml up sara
+docker compose -f docker-compose.agents.yml up lena
+```
+
+`DEMO_SPEED=3` speeds them up for a rehearsal. `DEMO_MODEL=xai:grok-4-1-fast-non-reasoning` with `XAI_API_KEY` in `.env` uses a real model instead of the scripted one.
+
+To point an agent at an MCP server somewhere else, such as an API running on your machine outside Docker:
+
+```bash
+docker build -f demo/Dockerfile -t btt-demo-agent .
+docker run --rm -it -e MCP_URL=http://host.docker.internal:8000/mcp btt-demo-agent --only lena
+```
+
 ## Regenerate web types
 
 With the API running:
