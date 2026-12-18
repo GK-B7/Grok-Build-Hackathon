@@ -14,7 +14,7 @@ from fastmcp import Context, FastMCP
 from fastmcp.exceptions import ToolError
 
 from app import db
-from app.schemas import AskResult, MyTask, NextTaskResult, Ok, ProgressResult
+from app.schemas import AskResult, MyTask, NextTaskResult, Ok, ProgressResult, TaskStatus
 
 _auth_path = Path(__file__).with_name("auth.py")
 _auth_spec = importlib.util.spec_from_file_location("agent_auth", _auth_path)
@@ -72,7 +72,8 @@ async def get_my_task(ctx: Context) -> MyTask:
     you start. Example task: "Reply drafts from the knowledge base" for
     Hausverwaltung Lindenhof.
 
-    If task is present, follow next_action and call share_plan. If task is
+    If the task needs input, next_action names the open question_id. Call
+    ask_question with that id and wait. Otherwise call share_plan. If task is
     null, call wait_for_next_task. Do not start work without a task.
     """
     agent = await current_agent(ctx)
@@ -85,13 +86,29 @@ async def get_my_task(ctx: Context) -> MyTask:
             next_action="You have no task yet. Call wait_for_next_task.",
             team_notes=notes,
         )
+    next_action = (
+        "Call share_plan with 3 to 6 short steps, then start step 1 "
+        "and call report_progress."
+    )
+    if mine.task.status == TaskStatus.needs_input:
+        view = await asyncio.to_thread(db.get_project_view, UUID(int=0))
+        open_question = next(
+            (
+                question
+                for question in view.open_questions
+                if question.task_id == mine.task.id and question.answer is None
+            ),
+            None,
+        )
+        if open_question is not None:
+            next_action = (
+                "You have an open question. Call ask_question with "
+                f"question_id={open_question.id} and wait for the answer."
+            )
     return MyTask(
         task=mine.task,
         client_request=mine.client_request,
-        next_action=(
-            "Call share_plan with 3 to 6 short steps, then start step 1 "
-            "and call report_progress."
-        ),
+        next_action=next_action,
         team_notes=notes,
     )
 

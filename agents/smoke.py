@@ -1,20 +1,25 @@
 """Call the agent tools as Sara's OpenCode agent, then with a bad token.
 
 Run the API first. MCP_URL defaults to http://localhost:8000/mcp.
-There is no seeded token in this repo. The current stub accepts any non-empty
-token as Sara, so the unknown-token check fails until db.agent_from_token
-rejects unknown tokens.
+Sara's stub token is sara-opencode. Any other token is unknown.
 """
 
 import asyncio
+import json
 import os
 import sys
+import time
+import urllib.request
 
 from fastmcp import Client
 
 MCP_URL = os.environ.get("MCP_URL", "http://localhost:8000/mcp")
+API_URL = MCP_URL.removesuffix("/").removesuffix("/mcp")
 SARA_TOKEN = os.environ.get("AGENT_TOKEN", "sara-opencode")
 WRONG_TOKEN = "not-a-real-token"
+SARA_ID = "00000000-0000-0000-0000-000000000013"
+AGENT_ID = "00000000-0000-0000-0000-000000000023"
+UP_NEXT_TASK_ID = "00000000-0000-0000-0000-000000000034"
 EXPECTED_TOOLS = {
     "get_my_task",
     "share_plan",
@@ -37,8 +42,24 @@ def _fail(message: str) -> None:
     raise SystemExit(1)
 
 
+def _rest(method: str, path: str, body: dict) -> dict:
+    request = urllib.request.Request(
+        f"{API_URL}{path}",
+        data=json.dumps(body).encode(),
+        method=method,
+        headers={"content-type": "application/json"},
+    )
+    with urllib.request.urlopen(request) as response:
+        return json.load(response)
+
+
+async def _rest_later(delay: float, method: str, path: str, body: dict) -> dict:
+    await asyncio.sleep(delay)
+    return await asyncio.to_thread(_rest, method, path, body)
+
+
 async def _run(token: str) -> None:
-    async with Client(MCP_URL, auth=token, timeout=70) as client:
+    async with Client(MCP_URL, auth=token, timeout=120) as client:
         tools = await client.list_tools()
         names = {tool.name for tool in tools}
         print("tools:", ", ".join(sorted(names)))
@@ -110,8 +131,9 @@ async def _run(token: str) -> None:
         if asked.get("status") != "call_again" or not question_id:
             _fail("first ask_question did not return call_again with a question_id")
 
-        again = _data(
-            await client.call_tool(
+        started = time.monotonic()
+        answered, _posted = await asyncio.gather(
+            client.call_tool(
                 "ask_question",
                 {
                     "question": (
@@ -125,16 +147,117 @@ async def _run(token: str) -> None:
                     "question_id": question_id,
                 },
                 timeout=40,
+            ),
+            _rest_later(
+                3,
+                "POST",
+                f"/questions/{question_id}/answer",
+                {
+                    "answer": "Only forward to the caretaker",
+                    "answered_by": SARA_ID,
+                },
+            ),
+        )
+        elapsed = time.monotonic() - started
+        answer = _data(answered)
+        print(
+            f"ask_question answered: status={answer.get('status')} "
+            f"next_action={answer.get('next_action')} elapsed={elapsed:.1f}s"
+        )
+        if answer.get("status") != "answered" or answer.get("answer") != "Only forward to the caretaker":
+            _fail(f"expected the caretaker answer, got {answer}")
+        if elapsed > 8:
+            _fail(f"answer took {elapsed:.1f}s, expected about 5s")
+
+        await asyncio.to_thread(
+            _rest,
+            "POST",
+            f"/agents/{AGENT_ID}/notes",
+            {"text": "Keep replies under 120 words", "author_id": SARA_ID},
+        )
+        with_note = _data(
+            await client.call_tool(
+                "report_progress",
+                {
+                    "step": "Shortening the reply drafts",
+                    "detail": "Sara asked for replies under 120 words.",
+                    "plan_step": 2,
+                },
+                timeout=30,
+            )
+        )
+        note_texts = [note.get("text") for note in with_note.get("team_notes") or []]
+        print(
+            f"report_progress with note: status=n/a "
+            f"next_action={with_note.get('next_action')} team_notes={note_texts}"
+        )
+        if "Keep replies under 120 words" not in note_texts:
+            _fail(f"team_notes did not include the new note: {note_texts}")
+
+        delivered = _data(
+            await client.call_tool(
+                "report_progress",
+                {
+                    "step": "Confirming Sara's note",
+                    "detail": "Replies will stay under 120 words.",
+                    "plan_step": 2,
+                },
+                timeout=30,
             )
         )
         print(
-            f"ask_question again: status={again.get('status')} "
-            f"next_action={again.get('next_action')}"
+            f"report_progress after delivery: status=n/a "
+            f"next_action={delivered.get('next_action')} "
+            f"team_notes={delivered.get('team_notes')}"
         )
-        if again.get("status") not in {"call_again", "answered"}:
-            _fail(f"second ask_question returned {again.get('status')}")
-        if again.get("status") == "call_again" and again.get("question_id") != question_id:
-            _fail("second ask_question changed the question_id")
+        if delivered.get("team_notes"):
+            _fail(f"delivered note came back: {delivered.get('team_notes')}")
+
+        finished = _data(
+            await client.call_tool(
+                "finish_task",
+                {
+                    "summary": (
+                        "Reply drafts now forward repair requests to the caretaker "
+                        "and stay under 120 words."
+                    )
+                },
+                timeout=30,
+            )
+        )
+        print(
+            f"finish_task: status={finished.get('ok')} "
+            f"next_action={finished.get('next_action')}"
+        )
+        if "wait_for_next_task" not in (finished.get("next_action") or ""):
+            _fail("finish_task next_action does not point to wait_for_next_task")
+        after = _data(await client.call_tool("get_my_task", {}, timeout=30))
+        after_status = (after.get("task") or {}).get("status")
+        print(
+            f"task after finish: status={after_status} "
+            f"next_action={after.get('next_action')}"
+        )
+        if after_status != "done":
+            _fail(f"task status is {after_status}, expected done")
+
+        started = time.monotonic()
+        waited, _assigned = await asyncio.gather(
+            client.call_tool("wait_for_next_task", {}, timeout=40),
+            _rest_later(
+                3,
+                "PATCH",
+                f"/tasks/{UP_NEXT_TASK_ID}",
+                {"assignee_id": SARA_ID, "agent_id": AGENT_ID},
+            ),
+        )
+        elapsed = time.monotonic() - started
+        nxt = _data(waited)
+        print(
+            f"wait_for_next_task: status={nxt.get('status')} "
+            f"next_action={nxt.get('next_action')} elapsed={elapsed:.1f}s"
+        )
+        if nxt.get("status") != "assigned":
+            _fail(f"expected assigned, got {nxt.get('status')}")
 
 
 async def _wrong_token() -> None:

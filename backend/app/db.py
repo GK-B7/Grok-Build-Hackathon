@@ -113,13 +113,16 @@ def answer_question(question_id: UUID, body: AnswerQuestion) -> Question:
     return get_question(question_id)
 
 
+_SARA_OPENCODE_TOKEN = "sara-opencode"
+
+
 def agent_from_token(token: str) -> Agent | None:
     """Resolve a bearer token to an agent.
 
-    Phase 1 maps every non-empty token to Sara's OpenCode agent.
-    An empty token returns None. Phase 2 reads ``agent_tokens``.
+    Phase 1 accepts only Sara's OpenCode token, ``sara-opencode``.
+    Any other token returns None. Phase 2 reads ``agent_tokens``.
     """
-    if not token:
+    if token != _SARA_OPENCODE_TOKEN:
         return None
     return _copy_agent(fixtures.OPENCODE_ID)
 
