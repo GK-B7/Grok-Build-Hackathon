@@ -32,6 +32,7 @@ from pydantic_ai import Agent, ModelRetry, RunContext
 from pydantic_ai.mcp import MCPToolset
 from pydantic_ai.usage import UsageLimits
 
+from autopilot import Autopilot, api_url
 from brain import _as_dict, scripted_model
 from personas import PERSONAS, Persona
 
@@ -68,6 +69,7 @@ and confirm them in your next report_progress. When the task is done, call
 finish_task. Always follow next_action.
 
 If you have no task, call wait_for_next_task (it waits for you), then get_my_task.
+{decide}
 After finish_task, end the run with a one-line summary.
 
 When your task matches one of these, use this plan and these findings:
@@ -115,7 +117,7 @@ def _describe_playbooks(persona: Persona) -> str:
     return "\n".join(lines)
 
 
-def build_agent(persona: Persona, model: str | None) -> Agent[Deps, str]:
+def build_agent(persona: Persona, model: str | None, autopilot: bool = False) -> Agent[Deps, str]:
     async def guarded_call(ctx: RunContext[Deps], call_tool, name: str, args: dict[str, Any]):
         """Log every MCP call and keep the agent on the protocol.
 
@@ -188,7 +190,7 @@ def build_agent(persona: Persona, model: str | None) -> Agent[Deps, str]:
     )
 
     agent = Agent(
-        model or scripted_model(persona),
+        model or scripted_model(persona, ask_team=not autopilot),
         deps_type=Deps,
         name=persona.name,
         instructions=INSTRUCTIONS.format(
@@ -196,6 +198,12 @@ def build_agent(persona: Persona, model: str | None) -> Agent[Deps, str]:
             owner=persona.owner,
             style=persona.style,
             playbooks=_describe_playbooks(persona),
+            decide=(
+                "Autopilot is on: never call ask_question. Make each decision yourself "
+                "with the first option and say so in report_progress."
+                if autopilot
+                else ""
+            ),
         ),
         toolsets=[mcp],
         retries=3,
@@ -224,10 +232,24 @@ def build_agent(persona: Persona, model: str | None) -> Agent[Deps, str]:
     return agent
 
 
-async def run_persona(persona: Persona, model: str | None, speed: float, once: bool) -> None:
-    agent = build_agent(persona, model)
+async def run_persona(
+    persona: Persona,
+    model: str | None,
+    speed: float,
+    once: bool,
+    autopilot: bool = False,
+    answer_after: float = 20,
+) -> None:
+    agent = build_agent(persona, model, autopilot)
     say(persona, f"{persona.name} connecting to {MCP_URL}")
+    pilot = Autopilot(persona, api_url(MCP_URL), say) if autopilot else None
+    watcher = asyncio.create_task(pilot.answer_open_questions(answer_after)) if pilot else None
     while True:
+        if pilot:
+            try:
+                await pilot.ensure_task()
+            except Exception as exc:  # the agent then just waits for a task
+                say(persona, f"autopilot: could not hand out a task: {exc!r}")
         deps = Deps(persona=persona, speed=speed)
         try:
             result = await agent.run(
@@ -239,12 +261,16 @@ async def run_persona(persona: Persona, model: str | None, speed: float, once: b
         except Exception as exc:  # keep the other agents running
             say(persona, f"stopped: {exc!r}")
             if once:
+                if watcher:
+                    watcher.cancel()
                 return
             await asyncio.sleep(5)
             continue
         if once:
+            if watcher:
+                watcher.cancel()
             return
-        say(persona, "waiting for the next task", dim=True)
+        say(persona, "picking up the next task" if pilot else "waiting for the next task", dim=True)
 
 
 async def main() -> None:
@@ -262,14 +288,32 @@ async def main() -> None:
         help="A real model to drive the agents, e.g. xai:grok-4-1-fast-non-reasoning. Default: scripted.",
     )
     parser.add_argument("--once", action="store_true", help="Stop each agent after one task")
+    parser.add_argument(
+        "--interactive",
+        action="store_true",
+        default=os.environ.get("DEMO_AUTOPILOT", "1").lower() in ("0", "false", "no"),
+        help="Agents ask the team and wait for answers, and wait to be assigned tasks. "
+        "Default is autopilot: agents decide themselves and get new tasks automatically.",
+    )
+    parser.add_argument(
+        "--answer-after",
+        type=float,
+        default=20,
+        help="Autopilot: seconds an open question stays on the board before it is answered (default 20)",
+    )
     args = parser.parse_args()
     if args.speed <= 0:
         raise SystemExit("--speed must be greater than 0")
 
     keys = args.only or ["tom", "sara", "lena"]
-    print(f"model: {args.model or 'scripted (no LLM)'}  speed: {args.speed}x  mcp: {MCP_URL}")
+    autopilot = not args.interactive
+    mode = "autopilot" if autopilot else "interactive"
+    print(f"model: {args.model or 'scripted (no LLM)'}  speed: {args.speed}x  mode: {mode}  mcp: {MCP_URL}")
     await asyncio.gather(
-        *(run_persona(PERSONAS[k], args.model, args.speed, args.once) for k in keys)
+        *(
+            run_persona(PERSONAS[k], args.model, args.speed, args.once, autopilot, args.answer_after)
+            for k in keys
+        )
     )
 
 

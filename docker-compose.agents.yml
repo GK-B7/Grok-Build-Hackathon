@@ -8,6 +8,7 @@
 # Or all three in the background:
 #   docker compose -f docker-compose.agents.yml up -d
 # Settings (shell or .env): DEMO_SPEED (default 1), DEMO_MODEL (default scripted),
+# DEMO_AUTOPILOT (default 1: agents get tasks and decide on their own),
 # XAI_API_KEY / OPENAI_API_KEY / ANTHROPIC_API_KEY for a real model.
 name: btt-agents
 
@@ -24,7 +25,11 @@ x-agent: &agent
       required: false
   environment:
     MCP_URL: ${AGENT_MCP_URL:-http://api:8000/mcp}
+    # REST API the autopilot uses to hand out tasks and answer stale questions.
+    API_URL: ${AGENT_API_URL:-http://api:8000}
     DEMO_MODEL: ${DEMO_MODEL:-}
+    # 1 (default): agents never wait on people. 0: agents ask and wait.
+    DEMO_AUTOPILOT: ${DEMO_AUTOPILOT:-1}
 
 services:
   tom:

@@ -45,8 +45,12 @@ def _note_texts(result: dict[str, Any]) -> list[str]:
     return [n.get("text", "") if isinstance(n, dict) else str(n) for n in notes if n]
 
 
-async def work_script(persona: Persona) -> Script:
-    """One agent run: get a task, plan, fake the work, ask, finish, wait."""
+async def work_script(persona: Persona, ask_team: bool = True) -> Script:
+    """One agent run: get a task, plan, fake the work, ask, finish, wait.
+
+    With ask_team False (autopilot) the agent makes the call itself with the
+    first option and says so on the board, so nobody has to answer.
+    """
     notes: list[str] = []
 
     async def ask(text: str, options: list[str], question_id: str | None = None):
@@ -131,7 +135,18 @@ async def work_script(persona: Persona) -> Script:
                 )
             yield ("work_on", {"what": beat.line, "seconds": beat.seconds})
 
-        if step.question:
+        if step.question and not ask_team:
+            choice = step.question.options[0]
+            answers.append(choice)
+            yield (
+                "report_progress",
+                {
+                    "step": step.question.follow_up.format(answer=choice)[:120],
+                    "detail": f"Decided myself so the work keeps moving: {choice}. Send me a note to change it.",
+                    "plan_step": plan_step,
+                },
+            )
+        elif step.question:
             gen = ask(step.question.text, step.question.options)
             sent = None
             while True:
@@ -150,7 +165,7 @@ async def work_script(persona: Persona) -> Script:
                 },
             )
 
-    extra = "".join(f" Team decision: {a}." for a in answers)
+    extra = "".join(f" Decision: {a}." for a in answers)
     yield ("finish_task", {"summary": playbook.summary.format(answers=extra)})
     yield f"Finished {task.get('title')}"
 
@@ -158,13 +173,14 @@ async def work_script(persona: Persona) -> Script:
 class ScriptedBrain:
     """FunctionModel callable that feeds tool results into work_script."""
 
-    def __init__(self, persona: Persona):
+    def __init__(self, persona: Persona, ask_team: bool = True):
         self.persona = persona
+        self.ask_team = ask_team
         self.script: Script | None = None
 
     async def __call__(self, messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
         if self.script is None:
-            self.script = work_script(self.persona)
+            self.script = work_script(self.persona, self.ask_team)
             nxt = await self.script.__anext__()
         else:
             nxt = await self.script.asend(self._last_result(messages))
@@ -186,5 +202,5 @@ class ScriptedBrain:
         return {}
 
 
-def scripted_model(persona: Persona) -> FunctionModel:
-    return FunctionModel(ScriptedBrain(persona), model_name=f"scripted-{persona.key}")
+def scripted_model(persona: Persona, ask_team: bool = True) -> FunctionModel:
+    return FunctionModel(ScriptedBrain(persona, ask_team), model_name=f"scripted-{persona.key}")
