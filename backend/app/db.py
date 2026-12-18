@@ -22,6 +22,8 @@ from app.schemas import (
     Event,
     EventType,
     MyTask,
+    Note,
+    SendNote,
     Person,
     Project,
     ProjectView,
@@ -168,7 +170,14 @@ def _event(row: dict) -> Event:
 def _agent(row: dict) -> Agent:
     data = dict(row)
     data["online"] = _is_online(data.get("last_seen"))
+    data["plan"] = list(data.get("plan") or [])
+    data["plan_step"] = data.get("plan_step")
+    data["recent_updates"] = data.get("recent_updates") or []
     return Agent.model_validate(data)
+
+
+def _note(row: dict) -> Note:
+    return Note.model_validate(row)
 
 
 def get_project_view(project_id: UUID) -> ProjectView:
@@ -395,6 +404,70 @@ def set_now_doing(agent_id: UUID, text: str) -> None:
         actor_agent_id=agent_id,
         payload={"text": text},
     )
+
+
+def set_plan(agent_id: UUID, steps: list[str]) -> None:
+    """Replace the agent's plan. The team sees it on the next project read."""
+    _require("agents", agent_id, "Agent")
+    _sb().table("agents").update({"plan": list(steps), "plan_step": None}).eq(
+        "id", str(agent_id)
+    ).execute()
+
+
+def add_note(agent_id: UUID, body: SendNote) -> Note:
+    """Queue a note for the agent. It stays until the agent takes it."""
+    agent = _require("agents", agent_id, "Agent")
+    row = _insert(
+        "agent_notes",
+        {
+            "id": str(uuid4()),
+            "project_id": agent["project_id"],
+            "agent_id": str(agent_id),
+            "task_id": agent["current_task_id"],
+            "author_id": str(body.author_id),
+            "text": body.text,
+            "created_at": _now_iso(),
+            "delivered_at": None,
+        },
+    )
+    return _note(row)
+
+
+def take_notes_for_agent(agent_id: UUID) -> list[Note]:
+    """Return undelivered notes for this agent and mark them delivered."""
+    response = (
+        _sb()
+        .table("agent_notes")
+        .select("*")
+        .eq("agent_id", str(agent_id))
+        .is_("delivered_at", "null")
+        .order("created_at")
+        .execute()
+    )
+    delivered_at = _now_iso()
+    notes: list[Note] = []
+    for row in _rows(response):
+        updated = _update("agent_notes", UUID(row["id"]), {"delivered_at": delivered_at})
+        notes.append(_note(updated))
+    return notes
+
+
+def open_question_for_task(task_id: UUID) -> Question | None:
+    """Return the unanswered question on this task, if there is one."""
+    response = (
+        _sb()
+        .table("questions")
+        .select("*")
+        .eq("task_id", str(task_id))
+        .is_("answer", "null")
+        .order("created_at")
+        .limit(1)
+        .execute()
+    )
+    rows = _rows(response)
+    if not rows:
+        return None
+    return _question(rows[0])
 
 
 def create_question(

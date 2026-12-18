@@ -9,8 +9,10 @@ from app.schemas import (
     AgentHealthReport,
     AnswerQuestion,
     CreateTask,
+    Note,
     ProjectView,
     Question,
+    SendNote,
     Task,
     UpdateTask,
 )
@@ -36,6 +38,11 @@ def patch_task(task_id: UUID, body: UpdateTask) -> Task:
 @router.post("/questions/{question_id}/answer", response_model=Question)
 def post_answer(question_id: UUID, body: AnswerQuestion) -> Question:
     return db.answer_question(question_id, body)
+
+
+@router.post("/agents/{agent_id}/notes", response_model=Note)
+def post_note(agent_id: UUID, body: SendNote) -> Note:
+    return db.add_note(agent_id, body)
 
 
 @router.get("/health/agents", response_model=AgentHealthReport)

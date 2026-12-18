@@ -57,6 +57,9 @@ class Agent(BaseModel):
     now_doing: str | None = None
     last_seen: datetime | None = None
     online: bool
+    plan: list[str] = Field(default_factory=list)
+    plan_step: int | None = None
+    recent_updates: list["Event"] = Field(default_factory=list)
 
 
 class Task(BaseModel):
@@ -79,6 +82,16 @@ class Question(BaseModel):
     answered_by: UUID | None = None
     answered_at: datetime | None = None
     created_at: datetime
+
+
+class Note(BaseModel):
+    id: UUID
+    agent_id: UUID
+    task_id: UUID | None = None
+    author_id: UUID | None = None
+    text: str
+    created_at: datetime
+    delivered_at: datetime | None = None
 
 
 class Event(BaseModel):
@@ -137,24 +150,40 @@ class AnswerQuestion(BaseModel):
     answered_by: UUID
 
 
+class SendNote(BaseModel):
+    text: str
+    author_id: UUID
+
+
 class MyTask(BaseModel):
     task: Task | None
     client_request: str
+    next_action: str = ""
+    team_notes: list[Note] = Field(default_factory=list)
 
 
 class AskResult(BaseModel):
     status: Literal["answered", "call_again"]
     question_id: UUID
     answer: str | None = None
+    next_action: str = ""
+    team_notes: list[Note] = Field(default_factory=list)
+
+
+class ProgressResult(BaseModel):
+    next_action: str
+    team_notes: list[Note]
 
 
 class NextTaskResult(BaseModel):
     status: Literal["assigned", "call_again"]
     task: Task | None = None
+    next_action: str = ""
 
 
 class Ok(BaseModel):
     ok: bool
+    next_action: str = ""
 
 
 class AgentHealth(BaseModel):
