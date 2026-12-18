@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { answerQuestion, getProjectView, postChat, type ProjectView } from "@/lib/api";
+import { boardFrom } from "@/lib/board";
 import { QuorumApp } from "@/components/quorum-app";
 
 type Props = {
@@ -74,6 +75,7 @@ export function Workspace({ initial }: Props) {
         </p>
       ) : null}
       <QuorumApp
+        board={boardFrom(view)}
         answered={view.open_questions.length === 0}
         onAnswer={(text) => void onAnswer(text)}
       />
