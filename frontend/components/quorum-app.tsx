@@ -204,14 +204,91 @@ function applyBoard(name: string, vals: Scope, board: Board | null): Scope {
       needs_input: ["#C98A2B", "#7A4E12", "Waiting for a decision", "?"],
       up_next: ["#C9CCCF", "#6A6F74", "Up next", ""],
     };
+    const steps = board.tasks.map((task) => {
+      const style = mark[task.st];
+      return { title: task.title, bg: style[0], fg: style[1], label: style[2], mark: style[3] };
+    });
+    const options = board.question?.options ?? [];
+    const live = {
+      request: board.clientRequest,
+      steps,
+      q: board.question?.text ?? "",
+      qFrom: board.question?.askedOf ?? "Sara",
+      a1: options[0] ?? "",
+      a2: options[1] ?? "",
+      hasQ: Boolean(board.question),
+      answered: !board.question,
+      showQ: Boolean(board.question),
+      doneText: `${board.done} of ${board.total} steps done`,
+      pct: board.progress,
+    };
+    const clients = Array.isArray(vals.clients)
+      ? (vals.clients as Scope[]).map((client, index) =>
+          index === 0 ? { ...client, hasQ: live.hasQ, pct: live.pct, doneText: live.doneText } : client,
+        )
+      : vals.clients;
+    const cur =
+      vals.cur && typeof vals.cur === "object" && String((vals.cur as Scope).slug ?? "") === "lindenhof"
+        ? { ...(vals.cur as Scope), ...live }
+        : vals.cur;
+    const openQ = Array.isArray(clients)
+      ? (clients as Scope[]).filter((client) => client.hasQ).length
+      : vals.openQ;
     return {
       ...vals,
       ...shared,
+      clients,
+      cur,
+      openQ,
       done: !board.question,
-      steps: board.tasks.map((task) => {
-        const style = mark[task.st];
-        return { title: task.title, bg: style[0], fg: style[1], label: style[2], mark: style[3] };
-      }),
+      steps,
+    };
+  }
+  if (name === "Projekte") {
+    const statusKey: Record<BoardTask["st"], string> = {
+      up_next: "up",
+      in_progress: "prog",
+      needs_input: "input",
+      done: "done",
+    };
+    const chip: Record<BoardTask["st"], [string, string, string]> = {
+      up_next: ["Up next", "#8A8F94", "#565B60"],
+      in_progress: ["In progress", "#1E4954", "#1E4954"],
+      needs_input: ["Needs input", "#C98A2B", "#7A4E12"],
+      done: ["Done", "#5E8A6B", "#2F5A3D"],
+    };
+    const liveTasks = board.tasks.map((task) => {
+      const tone = chip[task.st];
+      return {
+        title: task.title,
+        person: task.person,
+        agent: task.agent,
+        initial: task.person[0] ?? "?",
+        color: PERSON_COLOR[task.person] ?? "#1E4954",
+        status: tone[0],
+        dot: tone[1],
+        fg: tone[2],
+        ring: task.st === "needs_input" ? "0 0 0 2px #C98A2B" : "0 0 0 1px #EAEAEC",
+        note: task.note,
+        hasNote: Boolean(task.note),
+        s: statusKey[task.st],
+      };
+    });
+    const patch = (project: Scope) => {
+      if (!String(project.client ?? "").includes("Lindenhof")) return project;
+      return {
+        ...project,
+        title: board.projectName === "Email module" ? project.title : board.projectName,
+        tasks: liveTasks,
+        pct: board.progress,
+        doneText: `${board.done} of ${board.total} tasks done`,
+        hasQ: Boolean(board.question),
+      };
+    };
+    return {
+      ...vals,
+      ...shared,
+      shown: Array.isArray(vals.shown) ? (vals.shown as Scope[]).map(patch) : vals.shown,
     };
   }
   return { ...vals, ...shared };
