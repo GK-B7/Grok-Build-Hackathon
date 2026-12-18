@@ -43,15 +43,13 @@ export function kindLabel(kind: ProjectView["agents"][number]["kind"]): string {
   return KIND_LABEL[kind];
 }
 
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
 export function formatWhen(iso: string): string {
-  return new Intl.DateTimeFormat("en-GB", {
-    day: "numeric",
-    month: "short",
-    hour: "2-digit",
-    minute: "2-digit",
-    timeZone: "UTC",
-    hourCycle: "h23",
-  }).format(new Date(iso));
+  const date = new Date(iso);
+  const hour = String(date.getUTCHours()).padStart(2, "0");
+  const minute = String(date.getUTCMinutes()).padStart(2, "0");
+  return `${date.getUTCDate()} ${MONTHS[date.getUTCMonth()]}, ${hour}:${minute}`;
 }
 
 export function eventDetail(payload: { [key: string]: unknown } | undefined): string {
