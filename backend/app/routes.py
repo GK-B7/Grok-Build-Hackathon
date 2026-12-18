@@ -1,0 +1,30 @@
+"""HTTP endpoints. They validate with the contract and call db.py only."""
+
+from uuid import UUID
+
+from fastapi import APIRouter
+
+from app import db
+from app.schemas import AnswerQuestion, CreateTask, ProjectView, Question, Task, UpdateTask
+
+router = APIRouter()
+
+
+@router.get("/projects/{project_id}", response_model=ProjectView)
+def read_project(project_id: UUID) -> ProjectView:
+    return db.get_project_view(project_id)
+
+
+@router.post("/projects/{project_id}/tasks", response_model=Task)
+def post_task(project_id: UUID, body: CreateTask) -> Task:
+    return db.create_task(project_id, body)
+
+
+@router.patch("/tasks/{task_id}", response_model=Task)
+def patch_task(task_id: UUID, body: UpdateTask) -> Task:
+    return db.update_task(task_id, body)
+
+
+@router.post("/questions/{question_id}/answer", response_model=Question)
+def post_answer(question_id: UUID, body: AnswerQuestion) -> Question:
+    return db.answer_question(question_id, body)
