@@ -56,9 +56,16 @@ export function formatWhen(iso: string): string {
 
 export function eventDetail(payload: { [key: string]: unknown } | undefined): string {
   if (!payload) return "";
+  if (typeof payload.step === "string") {
+    const detail = typeof payload.detail === "string" && payload.detail ? ` — ${payload.detail}` : "";
+    return `${payload.step}${detail}`;
+  }
   if (typeof payload.text === "string") return payload.text;
   if (typeof payload.title === "string") return payload.title;
-  const parts = Object.entries(payload).map(([key, value]) => `${key}: ${String(value)}`);
+  if (typeof payload.answer === "string") return payload.answer;
+  const parts = Object.entries(payload)
+    .filter(([key]) => key !== "plan_step")
+    .map(([key, value]) => (Array.isArray(value) ? value.join(", ") : `${key}: ${String(value)}`));
   return parts.join(" · ");
 }
 

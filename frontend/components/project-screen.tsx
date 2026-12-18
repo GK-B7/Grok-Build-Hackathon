@@ -1,16 +1,17 @@
 import { PROJECT_ID, getProjectView, type ProjectView } from "@/lib/api";
-import { demoProjectView } from "@/lib/demo";
 import { Workspace } from "@/components/workspace";
 
 export async function ProjectScreen() {
   let view: ProjectView;
-  let source: "api" | "demo" = "api";
   try {
     view = await getProjectView(PROJECT_ID);
   } catch {
-    view = demoProjectView();
-    source = "demo";
+    return (
+      <main className="flex h-screen items-center justify-center bg-[#F4F4F5] px-6 text-center font-[family-name:var(--font-instrument)] text-sm text-[#6A6F74]">
+        The API is not reachable. Start it on port 8000, then reload this page.
+      </main>
+    );
   }
 
-  return <Workspace view={view} source={source} projectId={PROJECT_ID} />;
+  return <Workspace initial={view} />;
 }
