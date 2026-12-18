@@ -6,7 +6,7 @@ import {
   type ProjectView,
   type Question,
 } from "@/lib/api";
-import { PrototypeApp } from "@/components/prototype-app";
+import { QuorumApp } from "@/components/quorum-app";
 import { useRoom } from "@/lib/room";
 
 type Props = {
@@ -50,20 +50,7 @@ export function Workspace({ view, source }: Props) {
     setAnswered((current) => [savedAnswer, ...current]);
   }
 
-  function onReset() {
-    if (connected) {
-      send({ type: "reset" });
-      return;
-    }
-    setOpenQuestions(view.open_questions);
-    setAnswered([]);
-  }
-
   return (
-    <PrototypeApp
-      answerFromRoom={questions.length > 0 ? null : (saved[0]?.answer ?? null)}
-      onAnswer={onAnswer}
-      onReset={onReset}
-    />
+    <QuorumApp answered={questions.length === 0 && Boolean(saved[0]?.answer)} onAnswer={onAnswer} />
   );
 }

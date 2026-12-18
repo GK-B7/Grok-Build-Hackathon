@@ -1,7 +1,6 @@
 import type { Metadata } from "next";
 import { Fraunces, Geist, Geist_Mono, Instrument_Sans, Inter } from "next/font/google";
 import "./globals.css";
-import "./prototype.css";
 
 const instrument = Instrument_Sans({
   variable: "--font-instrument",
@@ -29,8 +28,8 @@ const fraunces = Fraunces({
 });
 
 export const metadata: Metadata = {
-  title: "Beyond the Terminal",
-  description: "Email module for Hausverwaltung Lindenhof",
+  title: "Quorum",
+  description: "Where your team and its agents decide together",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
