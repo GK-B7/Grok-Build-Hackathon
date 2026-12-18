@@ -29,6 +29,15 @@ uv run python ../agents/smoke.py
 
 `agents/smoke.py` reads `MCP_URL`. The default is `http://localhost:8000/mcp`.
 
+Run the three dummy agents (Tom, Sara, and Lena) against that same MCP server:
+
+```bash
+cd backend
+.venv/bin/python ../agents/mock_agent.py
+```
+
+`--speed 4` shortens the pauses between progress lines. Tokens and client configs are in `agents/`.
+
 Reset the database to the Lindenhof seed (migration, then a full wipe, then seed):
 
 ```bash
@@ -58,4 +67,4 @@ That writes `frontend/lib/api-types.ts`. Do not edit that file by hand.
 
 Copy `.env.example` to `.env`. Each line says which part reads it. `SUPABASE_SERVICE_ROLE_KEY` stays in the API and never goes in `frontend/`. The reset script reads that key (or `SUPABASE_SECRET_KEY`) and reloads the Lindenhof seed through the API.
 
-Seeded agent tokens, one per agent: `lena-grok`, `tom-claude`, `phase-1` (Sara's OpenCode, which is what `backend/mcp/tools.py` sends today), `mock`. The project id the UI already calls is `00000000-0000-0000-0000-000000000001`.
+Seeded agent tokens, one per agent: `grok-build-lena`, `claude-code-tom`, `sara-opencode`, `mock-agent`. The project id the UI already calls is `00000000-0000-0000-0000-000000000001`.

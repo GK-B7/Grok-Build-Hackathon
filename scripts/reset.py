@@ -4,7 +4,7 @@ Uses the Supabase API (SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY, or
 SUPABASE_SECRET_KEY). Safe to run any number of times. Does not print secrets.
 
 The ids match backend/app/fixtures.py. The live agent_tokens table allows one
-token per agent. Tokens: grok-build-lena, claude-code-tom, sara-opencode, mock-agent.
+token per agent: grok-build-lena, claude-code-tom, sara-opencode, mock-agent.
 """
 
 import os
