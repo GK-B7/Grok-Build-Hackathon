@@ -1,0 +1,12 @@
+[project]
+name = "beyond-the-terminal"
+version = "0.1.0"
+description = "Beyond the Terminal API and agent tools"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "fastapi",
+    "uvicorn[standard]",
+    "fastmcp",
+    "pydantic",
+    "supabase",
+]
