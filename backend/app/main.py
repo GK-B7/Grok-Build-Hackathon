@@ -1,12 +1,16 @@
 """FastAPI app: REST routes plus the agent server mounted at /mcp."""
 
 import importlib.util
+import os
 from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.db import _load_env
 from app.routes import router
+
+_load_env()
 
 # Loaded by path so this folder does not shadow the `mcp` SDK package.
 _tools_path = Path(__file__).resolve().parent.parent / "mcp" / "tools.py"
@@ -18,9 +22,14 @@ _spec.loader.exec_module(_agent_tools)
 
 mcp_app = _agent_tools.mcp.http_app(path="/")
 app = FastAPI(title="Beyond the Terminal", lifespan=mcp_app.lifespan)
+_origins = [
+    origin.strip()
+    for origin in os.environ.get("CORS_ORIGINS", "http://localhost:3000").split(",")
+    if origin.strip()
+]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000"],
+    allow_origins=_origins,
     allow_methods=["*"],
     allow_headers=["*"],
 )

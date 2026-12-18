@@ -1,0 +1,12 @@
+{
+  "mcp": {
+    "beyond-the-terminal": {
+      "type": "remote",
+      "url": "http://localhost:8000/mcp",
+      "enabled": true,
+      "headers": {
+        "Authorization": "Bearer sara-opencode"
+      }
+    }
+  }
+}
