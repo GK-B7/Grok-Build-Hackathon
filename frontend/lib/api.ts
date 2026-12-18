@@ -62,3 +62,13 @@ export async function answerQuestion(
   });
   return readJson<Question>(response, "POST /answer");
 }
+
+export async function postChat(message: string): Promise<string> {
+  const response = await fetch(`${API_URL}/chat`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ message }),
+  });
+  const body = await readJson<{ reply: string }>(response, "POST /chat");
+  return body.reply;
+}
