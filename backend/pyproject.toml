@@ -9,4 +9,5 @@ dependencies = [
     "fastmcp",
     "pydantic",
     "supabase",
+    "psycopg[binary]>=3.3.10",
 ]

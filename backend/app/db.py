@@ -1,145 +1,391 @@
-"""Data access.
+"""Data access. REST routes and MCP tools both call these functions.
 
-Phase 1 returns the Lindenhof fixtures. Phase 2 replaces the function bodies
-with Supabase queries. Signatures stay as they are here.
+Signatures are the contract with the MCP lane. Do not rename or reorder them.
+Every write also appends an events row.
 """
 
-from datetime import datetime, timezone
+import json
+import os
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
-from app import fixtures
+from fastapi import HTTPException
+
 from app.schemas import (
     Agent,
     AnswerQuestion,
     CreateTask,
+    Event,
     EventType,
     MyTask,
+    Person,
+    Project,
+    ProjectView,
     Question,
     Task,
     TaskStatus,
     UpdateTask,
-    ProjectView,
 )
+
+ONLINE_AFTER = timedelta(seconds=60)
+_client = None
+
+
+def _load_env() -> None:
+    path = Path(__file__).resolve().parents[2] / ".env"
+    if not path.is_file():
+        return
+    for raw in path.read_text().splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
+
+
+def _sb():
+    global _client
+    if _client is not None:
+        return _client
+    _load_env()
+    url = os.environ.get("SUPABASE_URL", "")
+    key = os.environ.get("SUPABASE_SERVICE_ROLE_KEY") or os.environ.get("SUPABASE_SECRET_KEY", "")
+    if not url or not key:
+        raise RuntimeError(
+            "Set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY in .env "
+            "(SUPABASE_SECRET_KEY is also accepted)."
+        )
+    from supabase import create_client
+
+    _client = create_client(url, key)
+    return _client
 
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def _copy_task(task_id: UUID) -> Task:
-    for task in fixtures.TASKS:
-        if task.id == task_id:
-            return task.model_copy(deep=True)
-    return fixtures.TASKS[0].model_copy(deep=True, update={"id": task_id})
+def _now_iso() -> str:
+    return _now().isoformat()
 
 
-def _copy_agent(agent_id: UUID) -> Agent | None:
-    for agent in fixtures.AGENTS:
-        if agent.id == agent_id:
-            return agent.model_copy(deep=True)
-    return None
+def _s(value: UUID | None) -> str | None:
+    return None if value is None else str(value)
+
+
+def _parse_dt(value: Any) -> datetime | None:
+    if value is None or value == "":
+        return None
+    if isinstance(value, datetime):
+        parsed = value
+    else:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
+def _is_online(value: Any) -> bool:
+    seen = _parse_dt(value)
+    if seen is None:
+        return False
+    return _now() - seen <= ONLINE_AFTER
+
+
+def _rows(response) -> list[dict]:
+    return list(response.data or [])
+
+
+def _by_id(table: str, row_id: UUID) -> dict | None:
+    response = _sb().table(table).select("*").eq("id", str(row_id)).limit(1).execute()
+    rows = _rows(response)
+    return rows[0] if rows else None
+
+
+def _require(table: str, row_id: UUID, label: str) -> dict:
+    row = _by_id(table, row_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail=f"{label} not found")
+    return row
+
+
+def _insert(table: str, row: dict) -> dict:
+    response = _sb().table(table).insert(row).execute()
+    rows = _rows(response)
+    if not rows:
+        raise HTTPException(status_code=500, detail=f"Insert into {table} returned no row")
+    return rows[0]
+
+
+def _update(table: str, row_id: UUID, patch: dict) -> dict:
+    response = _sb().table(table).update(patch).eq("id", str(row_id)).execute()
+    rows = _rows(response)
+    if not rows:
+        raise HTTPException(status_code=404, detail=f"{table} row not found")
+    return rows[0]
+
+
+def _claim_task(task_id: UUID, agent_id: UUID | None) -> None:
+    """Point this agent at the task, and clear any other agent that had it."""
+    _sb().table("agents").update({"current_task_id": None}).eq("current_task_id", str(task_id)).execute()
+    if agent_id is not None:
+        _sb().table("agents").update({"current_task_id": str(task_id)}).eq("id", str(agent_id)).execute()
+
+
+def _parsed(value: Any) -> Any:
+    if isinstance(value, str):
+        return json.loads(value)
+    return value
+
+
+def _task(row: dict) -> Task:
+    return Task.model_validate(row)
+
+
+def _question(row: dict) -> Question:
+    data = dict(row)
+    data["options"] = _parsed(data.get("options"))
+    return Question.model_validate(data)
+
+
+def _event(row: dict) -> Event:
+    data = dict(row)
+    data["payload"] = _parsed(data.get("payload")) or {}
+    return Event.model_validate(data)
+
+
+def _agent(row: dict) -> Agent:
+    data = dict(row)
+    data["online"] = _is_online(data.get("last_seen"))
+    return Agent.model_validate(data)
 
 
 def get_project_view(project_id: UUID) -> ProjectView:
-    """Return the project screen for ``project_id``.
-
-    Phase 1 ignores ``project_id`` and always returns the Lindenhof demo.
-    """
-    del project_id
-    return fixtures.project_view()
+    """Return the project screen for ``project_id``."""
+    project_row = _by_id("projects", project_id)
+    if project_row is None:
+        raise HTTPException(status_code=404, detail="Project not found")
+    project_key = str(project_id)
+    people = _rows(
+        _sb().table("people").select("*").eq("project_id", project_key).order("id").execute()
+    )
+    agents = _rows(
+        _sb().table("agents").select("*").eq("project_id", project_key).order("id").execute()
+    )
+    tasks = _rows(
+        _sb().table("tasks").select("*").eq("project_id", project_key).order("id").execute()
+    )
+    task_ids = [row["id"] for row in tasks]
+    if task_ids:
+        questions = _rows(
+            _sb()
+            .table("questions")
+            .select("*")
+            .in_("task_id", task_ids)
+            .is_("answer", "null")
+            .order("created_at")
+            .execute()
+        )
+    else:
+        questions = []
+    events = _rows(
+        _sb()
+        .table("events")
+        .select("*")
+        .eq("project_id", project_key)
+        .order("created_at", desc=True)
+        .limit(20)
+        .execute()
+    )
+    return ProjectView(
+        project=Project.model_validate(project_row),
+        people=[Person.model_validate(row) for row in people],
+        agents=[_agent(row) for row in agents],
+        tasks=[_task(row) for row in tasks],
+        open_questions=[_question(row) for row in questions],
+        recent_events=[_event(row) for row in events],
+    )
 
 
 def create_task(project_id: UUID, body: CreateTask) -> Task:
-    """Create a task on ``project_id`` and return it.
-
-    Phase 1 does not persist the task. The returned task is ``up_next``.
-    """
-    del project_id
-    return Task(
-        id=uuid4(),
-        title=body.title.strip(),
-        assignee_id=body.assignee_id,
-        agent_id=body.agent_id,
-        status=TaskStatus.up_next,
-        summary=None,
-        updated_at=_now(),
+    """Create a task on ``project_id`` and return it."""
+    _require("projects", project_id, "Project")
+    task_id = uuid4()
+    row = _insert(
+        "tasks",
+        {
+            "id": str(task_id),
+            "project_id": str(project_id),
+            "title": body.title.strip(),
+            "assignee_id": _s(body.assignee_id),
+            "agent_id": _s(body.agent_id),
+            "status": TaskStatus.up_next.value,
+            "summary": None,
+            "updated_at": _now_iso(),
+        },
     )
+    if body.agent_id is not None:
+        _claim_task(task_id, body.agent_id)
+    add_event(
+        project_id,
+        EventType.task_created,
+        task_id=task_id,
+        actor_person_id=body.assignee_id,
+        payload={"title": row["title"]},
+    )
+    if body.assignee_id is not None or body.agent_id is not None:
+        add_event(
+            project_id,
+            EventType.task_assigned,
+            task_id=task_id,
+            actor_person_id=body.assignee_id,
+            actor_agent_id=body.agent_id,
+            payload={"assignee_id": _s(body.assignee_id), "agent_id": _s(body.agent_id)},
+        )
+    return _task(row)
 
 
 def update_task(task_id: UUID, body: UpdateTask) -> Task:
-    """Apply a partial update and return the task.
-
-    Omitted fields keep the fixture values. Phase 1 does not persist.
-    """
+    """Apply a partial update and return the task."""
+    existing = _require("tasks", task_id, "Task")
     changes = body.model_dump(exclude_unset=True)
-    changes["updated_at"] = _now()
-    return _copy_task(task_id).model_copy(update=changes)
+    if not changes:
+        return _task(existing)
+    patch: dict[str, Any] = {"updated_at": _now_iso()}
+    if "assignee_id" in changes:
+        patch["assignee_id"] = _s(changes["assignee_id"])
+    if "agent_id" in changes:
+        patch["agent_id"] = _s(changes["agent_id"])
+    if "status" in changes and changes["status"] is not None:
+        patch["status"] = changes["status"].value
+    row = _update("tasks", task_id, patch)
+    project_id = UUID(row["project_id"])
+    if "agent_id" in changes:
+        _claim_task(task_id, changes["agent_id"])
+    if "assignee_id" in changes or "agent_id" in changes:
+        add_event(
+            project_id,
+            EventType.task_assigned,
+            task_id=task_id,
+            payload={
+                "assignee_id": row["assignee_id"],
+                "agent_id": row["agent_id"],
+            },
+        )
+    if "status" in changes and changes["status"] is not None:
+        add_event(
+            project_id,
+            EventType.status_changed,
+            task_id=task_id,
+            actor_agent_id=UUID(row["agent_id"]) if row["agent_id"] else None,
+            payload={"status": row["status"]},
+        )
+    return _task(row)
 
 
 def answer_question(question_id: UUID, body: AnswerQuestion) -> Question:
-    """Store an answer and return the question.
-
-    Phase 1 returns the open Lindenhof question with the answer filled in.
-    """
-    return fixtures.OPEN_QUESTION.model_copy(
-        update={
-            "id": question_id,
+    """Store an answer, move the task back to in progress, and return the question."""
+    existing = _require("questions", question_id, "Question")
+    answered_at = _now_iso()
+    row = _update(
+        "questions",
+        question_id,
+        {
             "answer": body.answer,
-            "answered_by": body.answered_by,
-            "answered_at": _now(),
-        }
+            "answered_by": str(body.answered_by),
+            "answered_at": answered_at,
+        },
     )
+    task_id = UUID(existing["task_id"])
+    _update(
+        "tasks",
+        task_id,
+        {"status": TaskStatus.in_progress.value, "updated_at": answered_at},
+    )
+    add_event(
+        UUID(existing["project_id"]),
+        EventType.answer,
+        task_id=task_id,
+        actor_person_id=body.answered_by,
+        payload={"question_id": str(question_id), "answer": body.answer},
+    )
+    return _question(row)
 
 
 def agent_from_token(token: str) -> Agent | None:
-    """Resolve a bearer token to an agent.
-
-    Phase 1 maps every non-empty token to Sara's OpenCode agent.
-    An empty token returns None. Phase 2 reads ``agent_tokens``.
-    """
+    """Resolve a bearer token to an agent. An unknown token returns None."""
     if not token:
         return None
-    sara = next(agent for agent in fixtures.AGENTS if agent.id == fixtures.OPENCODE_ID)
-    return sara.model_copy(deep=True)
+    response = (
+        _sb().table("agent_tokens").select("agent_id").eq("token", token).limit(1).execute()
+    )
+    rows = _rows(response)
+    if not rows:
+        return None
+    agent = _by_id("agents", UUID(rows[0]["agent_id"]))
+    if agent is None:
+        return None
+    return _agent(agent)
 
 
 def touch_agent(agent_id: UUID) -> None:
-    """Record that the agent is still connected.
-
-    Phase 1 discards the heartbeat.
-    """
-    del agent_id
+    """Record that the agent is still connected."""
+    _sb().table("agents").update({"last_seen": _now_iso()}).eq("id", str(agent_id)).execute()
 
 
 def get_task_for_agent(agent_id: UUID) -> MyTask:
-    """Return the agent's current task and the client's request.
-
-    Phase 1 uses the fixture ``current_task_id``. Unknown agents get no task.
-    """
-    agent = _copy_agent(agent_id)
+    """Return the agent's current task and the client's request."""
+    agent = _by_id("agents", agent_id)
+    if agent is None:
+        return MyTask(task=None, client_request="")
+    project = _by_id("projects", UUID(agent["project_id"]))
+    client_request = "" if project is None else project["client_request"]
     task = None
-    if agent is not None and agent.current_task_id is not None:
-        task = _copy_task(agent.current_task_id)
-    return MyTask(task=task, client_request=fixtures.CLIENT_REQUEST)
+    if agent["current_task_id"]:
+        task_row = _by_id("tasks", UUID(agent["current_task_id"]))
+        if task_row is not None:
+            task = _task(task_row)
+    return MyTask(task=task, client_request=client_request)
 
 
 def set_task_status(task_id: UUID, status: TaskStatus, agent_id: UUID) -> Task:
-    """Set a task's status on behalf of an agent and return the task.
-
-    Phase 1 returns an updated copy and does not persist it.
-    """
-    return _copy_task(task_id).model_copy(
-        update={"status": status, "agent_id": agent_id, "updated_at": _now()}
+    """Set a task's status on behalf of an agent and return the task."""
+    _require("tasks", task_id, "Task")
+    row = _update(
+        "tasks",
+        task_id,
+        {
+            "status": status.value,
+            "agent_id": str(agent_id),
+            "updated_at": _now_iso(),
+        },
     )
+    if status == TaskStatus.in_progress:
+        _claim_task(task_id, agent_id)
+    add_event(
+        UUID(row["project_id"]),
+        EventType.status_changed,
+        task_id=task_id,
+        actor_agent_id=agent_id,
+        payload={"status": status.value},
+    )
+    return _task(row)
 
 
 def set_now_doing(agent_id: UUID, text: str) -> None:
-    """Set the short status line shown on the agent panel.
-
-    Phase 1 discards the text.
-    """
-    del agent_id, text
+    """Set the short status line shown on the agent panel."""
+    agent = _require("agents", agent_id, "Agent")
+    _sb().table("agents").update({"now_doing": text}).eq("id", str(agent_id)).execute()
+    task_id = UUID(agent["current_task_id"]) if agent["current_task_id"] else None
+    add_event(
+        UUID(agent["project_id"]),
+        EventType.agent_update,
+        task_id=task_id,
+        actor_agent_id=agent_id,
+        payload={"text": text},
+    )
 
 
 def create_question(
@@ -148,52 +394,89 @@ def create_question(
     text: str,
     options: list[str],
 ) -> Question:
-    """Ask a person a question and return it.
-
-    Phase 1 returns the open Lindenhof question so callers can poll its id.
-    The task, agent, text, and options are copied onto that question.
-    """
-    return fixtures.OPEN_QUESTION.model_copy(
-        update={
-            "task_id": task_id,
-            "agent_id": agent_id,
+    """Ask a person a question, move the task to needs input, and return it."""
+    task = _require("tasks", task_id, "Task")
+    question_id = uuid4()
+    created_at = _now_iso()
+    row = _insert(
+        "questions",
+        {
+            "id": str(question_id),
+            "project_id": task["project_id"],
+            "task_id": str(task_id),
+            "agent_id": str(agent_id),
             "text": text,
             "options": list(options),
-        }
+            "answer": None,
+            "answered_by": None,
+            "answered_at": None,
+            "created_at": created_at,
+        },
     )
+    _update(
+        "tasks",
+        task_id,
+        {"status": TaskStatus.needs_input.value, "updated_at": created_at},
+    )
+    add_event(
+        UUID(task["project_id"]),
+        EventType.question,
+        task_id=task_id,
+        actor_agent_id=agent_id,
+        payload={"question_id": str(question_id), "text": text},
+    )
+    return _question(row)
 
 
 def get_question(question_id: UUID) -> Question:
-    """Return one question.
-
-    Phase 1 returns the open Lindenhof question, using ``question_id`` as its id.
-    """
-    return fixtures.OPEN_QUESTION.model_copy(update={"id": question_id})
+    """Return one question."""
+    return _question(_require("questions", question_id, "Question"))
 
 
 def next_task_for_agent(agent_id: UUID) -> Task | None:
-    """Return the next task this agent should pick up, or None if there is not one yet.
-
-    Phase 1 returns None. Sara's agent is still blocked on the open question,
-    and the remaining ``up_next`` task has no agent.
-    """
-    del agent_id
-    return None
+    """Return the next up-next task assigned to this agent, or None."""
+    response = (
+        _sb()
+        .table("tasks")
+        .select("*")
+        .eq("agent_id", str(agent_id))
+        .eq("status", TaskStatus.up_next.value)
+        .order("updated_at")
+        .limit(1)
+        .execute()
+    )
+    rows = _rows(response)
+    if not rows:
+        return None
+    task = _task(rows[0])
+    _claim_task(task.id, agent_id)
+    return task
 
 
 def finish_task(task_id: UUID, summary: str, agent_id: UUID) -> Task:
-    """Mark a task done, store the summary, and return the task.
-
-    Phase 1 returns an updated copy and does not persist it.
-    """
-    return _copy_task(task_id).model_copy(
-        update={
-            "status": TaskStatus.done,
+    """Mark a task done, store the summary, and return the task."""
+    _require("tasks", task_id, "Task")
+    row = _update(
+        "tasks",
+        task_id,
+        {
+            "status": TaskStatus.done.value,
             "summary": summary,
-            "agent_id": agent_id,
-            "updated_at": _now(),
-        }
+            "agent_id": str(agent_id),
+            "updated_at": _now_iso(),
+        },
     )
+    _sb().table("agents").update({"current_task_id": None}).eq("id", str(agent_id)).eq(
+        "current_task_id", str(task_id)
+    ).execute()
+    add_event(
+        UUID(row["project_id"]),
+        EventType.status_changed,
+        task_id=task_id,
+        actor_agent_id=agent_id,
+        payload={"status": TaskStatus.done.value, "summary": summary},
+    )
+    return _task(row)
 
 
 def add_event(
@@ -204,8 +487,16 @@ def add_event(
     actor_agent_id: UUID | None = None,
     payload: dict[str, Any] | None = None,
 ) -> None:
-    """Append one activity-log event.
-
-    Phase 1 discards the event.
-    """
-    del project_id, type, task_id, actor_person_id, actor_agent_id, payload
+    """Append one activity-log event."""
+    _insert(
+        "events",
+        {
+            "project_id": str(project_id),
+            "type": type.value,
+            "task_id": _s(task_id),
+            "actor_person_id": _s(actor_person_id),
+            "actor_agent_id": _s(actor_agent_id),
+            "payload": payload or {},
+            "created_at": _now_iso(),
+        },
+    )
