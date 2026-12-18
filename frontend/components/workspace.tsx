@@ -1,13 +1,12 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   answerQuestion,
+  getProjectView,
   type ProjectView,
-  type Question,
 } from "@/lib/api";
 import { PrototypeApp } from "@/components/prototype-app";
-import { useRoom } from "@/lib/room";
 
 type Props = {
   view: ProjectView;
@@ -15,55 +14,43 @@ type Props = {
   projectId: string;
 };
 
-export function Workspace({ view, source }: Props) {
-  const [openQuestions, setOpenQuestions] = useState(view.open_questions);
-  const [answered, setAnswered] = useState<Question[]>([]);
-  const { connected, room, send } = useRoom(view, [
-    {
-      id: view.project.id,
-      name: view.project.name,
-      client: view.project.client,
-      needsInput: view.open_questions.length,
-    },
-  ]);
-  const questions = connected ? room.view.open_questions : openQuestions;
-  const saved = connected ? room.answered : answered;
-  const question = questions[0];
-  const sara = view.people.find((person) => person.name === "Sara") ?? view.people[0];
+export function Workspace({ view: initial, source, projectId }: Props) {
+  const [view, setView] = useState(initial);
 
-  function onAnswer(text: string) {
-    if (!question || !sara) return;
-    if (connected) {
-      send({ type: "answer", questionId: question.id, answer: text, answeredBy: sara.id });
-      return;
+  async function reload() {
+    if (source === "demo") return;
+    try {
+      setView(await getProjectView(projectId));
+    } catch {
+      // Keep the last board if the API is briefly down.
     }
-    if (source !== "demo") {
-      void answerQuestion(question.id, { answer: text, answered_by: sara.id }).catch(() => undefined);
-    }
-    const savedAnswer: Question = {
-      ...question,
-      answer: text,
-      answered_by: sara.id,
-      answered_at: new Date().toISOString(),
-    };
-    setOpenQuestions((current) => current.filter((item) => item.id !== question.id));
-    setAnswered((current) => [savedAnswer, ...current]);
   }
 
-  function onReset() {
-    if (connected) {
-      send({ type: "reset" });
-      return;
-    }
-    setOpenQuestions(view.open_questions);
-    setAnswered([]);
+  useEffect(() => {
+    if (source === "demo") return;
+    const timer = setInterval(() => {
+      void reload();
+    }, 5000);
+    return () => clearInterval(timer);
+  }, [source, projectId]);
+
+  function onAnswer(text: string) {
+    const question = view.open_questions[0];
+    const person = view.people.find((item) => item.name === "Sara") ?? view.people[0];
+    if (!question || !person || source === "demo") return;
+    void answerQuestion(question.id, { answer: text, answered_by: person.id }).then(() => reload());
   }
 
   return (
     <PrototypeApp
-      answerFromRoom={questions.length > 0 ? null : (saved[0]?.answer ?? null)}
+      project={view}
       onAnswer={onAnswer}
-      onReset={onReset}
+      onReset={() => {
+        void reload();
+      }}
+      onRefresh={() => {
+        void reload();
+      }}
     />
   );
 }

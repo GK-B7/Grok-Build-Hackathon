@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
-import { postChat } from "@/lib/api";
+import { postChat, type ProjectView } from "@/lib/api";
+import { eventDetail, eventLabel, formatWhen } from "@/lib/format";
 import { QR } from "./qr-path";
 
 type View = "uebersicht" | "projekt" | "aufgabe" | "rechte" | "kunde" | "handy";
@@ -25,7 +26,6 @@ const ST: Record<Status, { label: string; dot: string; bg: string; fg: string }>
   done: { label: "Done", dot: "#5E8A6B", bg: "#C3CDC6", fg: "#2F5A3D" },
 };
 
-const Q = "Repair requests: write a reply draft, or only forward them to the caretaker?";
 const OPTS = ["Write a reply draft", "Only forward them to the caretaker"];
 
 const CARDS = [
@@ -40,13 +40,53 @@ const SLOTS: [string, number, number][] = [
   ["translate3d(-48px,-36px,-90px) rotateZ(-9deg)", 0.95, 1],
 ];
 
-type Props = {
-  answerFromRoom: string | null;
-  onAnswer: (text: string) => void;
-  onReset: () => void;
+const PROMPTS: Record<Mgr, string> = {
+  who: "Who is working on what?",
+  stuck: "Where is the project stuck?",
+  agents: "Which agents are running for Tom?",
+  status: "Summarise the Lindenhof project status in 3 sentences.",
 };
 
-export function PrototypeApp({ answerFromRoom, onAnswer, onReset }: Props) {
+type BoardTask = {
+  id: string;
+  title: string;
+  person: Person;
+  agent: string;
+  st: Status;
+  note: string;
+};
+
+function asPerson(name: string | undefined): Person | null {
+  if (name === "Lena" || name === "Tom" || name === "Sara") return name;
+  return null;
+}
+
+function boardTasks(project: ProjectView): BoardTask[] {
+  return project.tasks.map((task) => {
+    const agent = project.agents.find((item) => item.id === task.agent_id);
+    const person =
+      asPerson(project.people.find((item) => item.id === task.assignee_id)?.name) ??
+      asPerson(project.people.find((item) => item.id === agent?.owner_id)?.name) ??
+      "Sara";
+    return {
+      id: task.id,
+      title: task.title,
+      person,
+      agent: agent?.name ?? "no agent",
+      st: task.status,
+      note: agent?.now_doing ?? "",
+    };
+  });
+}
+
+type Props = {
+  project: ProjectView;
+  onAnswer: (text: string) => void;
+  onReset: () => void;
+  onRefresh: () => void;
+};
+
+export function PrototypeApp({ project, onAnswer, onReset, onRefresh }: Props) {
   const [view, setView] = useState<View>("uebersicht");
   const [pending, setPending] = useState<string | null>(null);
   const [reopened, setReopened] = useState(false);
@@ -77,6 +117,7 @@ export function PrototypeApp({ answerFromRoom, onAnswer, onReset }: Props) {
     try {
       const reply = await postChat(text);
       setTurns((current) => [...current, { role: "manager", text: reply }]);
+      onRefresh();
     } catch (error) {
       const detail = error instanceof Error ? error.message : "The manager could not answer.";
       setTurns((current) => [...current, { role: "manager", text: detail }]);
@@ -85,8 +126,11 @@ export function PrototypeApp({ answerFromRoom, onAnswer, onReset }: Props) {
     }
   }
 
-  const answer = reopened ? "" : (pending ?? answerFromRoom ?? "");
-  const answered = Boolean(answer);
+  const open = project.open_questions[0];
+  const answer = reopened ? "" : (pending ?? "");
+  const answered = reopened ? false : Boolean(pending) || !open;
+  const question = open?.text ?? "";
+  const options = open?.options?.length ? open.options : OPTS;
 
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
@@ -118,21 +162,25 @@ export function PrototypeApp({ answerFromRoom, onAnswer, onReset }: Props) {
     onReset();
   }
 
-  const tasks = taskList(answered);
+  const tasks = boardTasks(project);
+  const feed: [string, string, string][] = project.recent_events.slice(0, 6).map((event) => {
+    const detail = eventDetail(event.payload);
+    return [formatWhen(event.created_at), detail ? `${eventLabel(event.type)}: ${detail}` : eventLabel(event.type), "#1E4954"];
+  });
   const full = view === "kunde" || view === "handy";
   const screen =
     view === "uebersicht" ? (
-      <Overview answered={answered} answer={answer} ci={ci} tasks={tasks} onAnswer={answerWith} onGo={go} onCard={() => setCi((value) => (value + 1) % 3)} onManager={(topic) => { setMgr(topic); setOv("manager"); }} onAsk={() => { void askManager(ask); }} ask={ask} setAsk={setAsk} onPing={() => { setPingSent(false); setOv("ping"); }} onQr={() => { setCopied(false); setOv("qr"); }} />
+      <Overview answered={answered} answer={answer} question={question} options={options} ci={ci} tasks={tasks} onAnswer={answerWith} onGo={go} onCard={() => setCi((value) => (value + 1) % 3)} onManager={(topic) => { setMgr(topic); void askManager(PROMPTS[topic]); }} onAsk={() => { void askManager(ask); }} ask={ask} setAsk={setAsk} onPing={() => { setPingSent(false); setOv("ping"); }} onQr={() => { setCopied(false); setOv("qr"); }} feed={feed} />
     ) : view === "projekt" ? (
-      <Project answered={answered} answer={answer} tasks={tasks} onAnswer={answerWith} onGo={go} onManager={() => { setMgr("who"); setOv("manager"); }} onPing={() => { setPingSent(false); setOv("ping"); }} onQr={() => { setCopied(false); setOv("qr"); }} />
+      <Project project={project} answered={answered} answer={answer} question={question} options={options} tasks={tasks} onAnswer={answerWith} onGo={go} onManager={() => { setMgr("who"); void askManager(PROMPTS.who); }} onPing={() => { setPingSent(false); setOv("ping"); }} onQr={() => { setCopied(false); setOv("qr"); }} />
     ) : view === "aufgabe" ? (
-      <TaskView answered={answered} answer={answer} own={own} setOwn={setOwn} onAnswer={answerWith} onGo={go} onPing={() => { setPingSent(false); setOv("ping"); }} onManager={() => { setMgr("stuck"); setOv("manager"); }} />
+      <TaskView project={project} answered={answered} answer={answer} question={question} options={options} own={own} setOwn={setOwn} onAnswer={answerWith} onGo={go} onPing={() => { setPingSent(false); setOv("ping"); }} onManager={() => { setMgr("stuck"); void askManager(PROMPTS.stuck); }} />
     ) : view === "rechte" ? (
       <Rights />
     ) : view === "kunde" ? (
-      <Customer answered={answered} answer={answer} onAnswer={answerWith} onBack={() => go("uebersicht")} />
+      <Customer answered={answered} answer={answer} question={question} options={options} onAnswer={answerWith} onBack={() => go("uebersicht")} />
     ) : (
-      <Phone answered={answered} step={mobileStep} name={mobileName} onPick={(person) => { setMobileName(person); setMobileStep("q"); }} onAnswer={answerWith} onReset={() => { setMobileStep("who"); resetDemo(); }} onBack={() => go("uebersicht")} />
+      <Phone answered={answered} step={mobileStep} name={mobileName} question={question} options={options} onPick={(person) => { setMobileName(person); setMobileStep("q"); }} onAnswer={answerWith} onReset={() => { setMobileStep("who"); resetDemo(); }} onBack={() => go("uebersicht")} />
     );
 
   return (
@@ -141,7 +189,7 @@ export function PrototypeApp({ answerFromRoom, onAnswer, onReset }: Props) {
       {ov ? (
         <>
           <button type="button" className="backdrop" aria-label="Close window" onClick={() => setOv("")} />
-          {ov === "manager" ? <Manager topic={mgr} answered={answered} turns={turns} sending={sending} onTopic={(topic) => setMgr(topic)} onClose={() => setOv("")} onGo={go} onPing={() => { setPingSent(false); setOv("ping"); }} text={mgrText} setText={setMgrText} onAsk={() => { void askManager(mgrText); }} /> : null}
+          {ov === "manager" ? <Manager topic={mgr} answered={answered} turns={turns} sending={sending} onTopic={(topic) => { setMgr(topic); void askManager(PROMPTS[topic]); }} onClose={() => setOv("")} onGo={go} onPing={() => { setPingSent(false); setOv("ping"); }} text={mgrText} setText={setMgrText} onAsk={() => { void askManager(mgrText); }} /> : null}
           {ov === "ping" ? <Ping sent={pingSent} urg={urg} note={pingNote} onUrg={setUrg} onNote={setPingNote} onSend={() => setPingSent(true)} onClose={() => setOv("")} /> : null}
           {ov === "qr" ? <QrPanel role={qrRole} copied={copied} onRole={setQrRole} onCopy={() => { void navigator.clipboard?.writeText("https://beyond-the-terminal.app/p/lindenhof").catch(() => undefined); setCopied(true); }} onClose={() => setOv("")} onPhone={() => go("handy")} /> : null}
         </>
@@ -177,23 +225,15 @@ function sidebar(view: View, go: (view: View) => void, onQr: () => void, onManag
   );
 }
 
-function taskList(answered: boolean) {
-  return [
-    { id: "t4", title: "Test with 50 real tenant emails", person: "Lena" as Person, agent: "no agent", st: "up_next" as Status, note: "" },
-    { id: "t2", title: "Sort incoming tenant emails", person: "Tom" as Person, agent: "Claude Code", st: "in_progress" as Status, note: "Writing the sorting rules" },
-    { id: "t3", title: "Reply drafts from the knowledge base", person: "Sara" as Person, agent: "OpenCode", st: (answered ? "in_progress" : "needs_input") as Status, note: answered ? "Got Sara's answer" : "Needs input from Sara" },
-    { id: "t1", title: "Connect the shared mailbox", person: "Lena" as Person, agent: "Grok Build", st: "done" as Status, note: "" },
-  ];
-}
-
-function QuestionButtons({ answered, answer, onAnswer, extra }: { answered: boolean; answer: string; onAnswer: (text: string) => void; extra?: ReactNode }) {
+function QuestionButtons({ answered, answer, options, onAnswer, extra }: { answered: boolean; answer: string; options: string[]; onAnswer: (text: string) => void; extra?: ReactNode }) {
   if (answered) {
-    return <p style={{ fontSize: 15, color: "var(--greenInk)", fontWeight: 600 }}>✓ Sent: “{answer}”. OpenCode is continuing.</p>;
+    return <p style={{ fontSize: 15, color: "var(--greenInk)", fontWeight: 600 }}>✓ Sent: “{answer}”. The agent can continue.</p>;
   }
   return (
     <div style={{ display: "flex", flexWrap: "wrap", gap: 10 }}>
-      <button type="button" className="btn dark" onClick={() => onAnswer(OPTS[0])}>{OPTS[0]}</button>
-      <button type="button" className="btn" onClick={() => onAnswer(OPTS[1])}>{OPTS[1]}</button>
+      {options.map((option, index) => (
+        <button type="button" key={option} className={index === 0 ? "btn dark" : "btn"} onClick={() => onAnswer(option)}>{option}</button>
+      ))}
       {extra}
     </div>
   );
@@ -202,8 +242,10 @@ function QuestionButtons({ answered, answer, onAnswer, extra }: { answered: bool
 function Overview(props: {
   answered: boolean;
   answer: string;
+  question: string;
+  options: string[];
   ci: number;
-  tasks: ReturnType<typeof taskList>;
+  tasks: BoardTask[];
   ask: string;
   setAsk: (value: string) => void;
   onAnswer: (text: string) => void;
@@ -213,20 +255,13 @@ function Overview(props: {
   onAsk: () => void;
   onPing: () => void;
   onQr: () => void;
+  feed: [string, string, string][];
 }) {
-  const team: [Person, string, Status][] = [
-    ["Tom", "Writing the sorting rules", "in_progress"],
-    ["Sara", props.answered ? "Continuing with your answer" : "Waiting for your answer", props.answered ? "in_progress" : "needs_input"],
-    ["Lena", "Waiting for the next task", "done"],
-  ];
-  const feed = [
-    ["13:48", "OpenCode asks Sara: forward repair requests, or write a draft?", "#C98A2B"],
-    ["13:46", "Claude Code (Tom): “Writing the sorting rules”", "#1E4954"],
-    ["13:41", "Claude Code (Tom): “Reading 12 sample emails”", "#1E4954"],
-    ["13:30", "Grok Build (Lena) finished “Connect the shared mailbox”", "#5E8A6B"],
-    ["13:05", "Client request from Property management Lindenhof arrived", "#8A8F94"],
-  ];
-  if (props.answered) feed.unshift(["13:50", `Sara answered: “${props.answer}”`, "#5E8A6B"]);
+  const team: [Person, string, Status][] = (["Lena", "Tom", "Sara"] as Person[]).map((name) => {
+    const task = props.tasks.find((item) => item.person === name && item.st !== "done") ?? props.tasks.find((item) => item.person === name);
+    return [name, task?.note || task?.title || "No current task", task?.st ?? "up_next"];
+  });
+  const feed = props.feed;
   const front = CARDS[props.ci];
   return (
     <main className="main" style={{ display: "flex", flexDirection: "column", gap: 24 }}>
@@ -303,9 +338,9 @@ function Overview(props: {
       <div className="bento">
         <section className={`tile s4 ${props.answered ? "" : "q-card"}`} style={{ display: "flex", flexDirection: "column", gap: 16 }}>
           <h2 className="hl" style={{ alignSelf: "flex-start" }}><i />{props.answered ? "Done" : "Needs you now"}</h2>
-          <p className="small mut">OpenCode · Reply drafts from the knowledge base · 2 min ago</p>
-          <p style={{ fontSize: 26, fontWeight: 600, lineHeight: 1.25, letterSpacing: "-0.02em" }}>{Q}</p>
-          <QuestionButtons answered={props.answered} answer={props.answer} onAnswer={props.onAnswer} extra={<button type="button" className="btn ghost" onClick={() => props.onGo("aufgabe")}>Your own answer …</button>} />
+          <p className="small mut">{props.question ? "An agent is waiting on this" : "No open question on the board"}</p>
+          <p style={{ fontSize: 26, fontWeight: 600, lineHeight: 1.25, letterSpacing: "-0.02em" }}>{props.question || "Nothing is waiting on the team."}</p>
+          {props.question || props.answer ? <QuestionButtons answered={props.answered} answer={props.answer} options={props.options} onAnswer={props.onAnswer} extra={<button type="button" className="btn ghost" onClick={() => props.onGo("aufgabe")}>Your own answer …</button>} /> : null}
           <button type="button" className="btn ghost" style={{ alignSelf: "flex-start", padding: 0 }} onClick={props.onPing}><Bell />Ping the team</button>
         </section>
         <button type="button" className="tile s2" onClick={props.onQr} style={{ background: "var(--ink)", borderColor: "var(--ink)", color: "#fff", display: "flex", flexDirection: "column", gap: 14, textAlign: "left" }}>
@@ -324,7 +359,7 @@ function Overview(props: {
               <span className="small mut" style={{ display: "block" }}>Property management Lindenhof</span>
               <span style={{ display: "block", marginTop: 2, fontSize: 22, fontWeight: 600, letterSpacing: "-0.02em" }}>Email module</span>
             </span>
-            <span style={{ fontSize: 40, fontWeight: 700, letterSpacing: "-0.04em" }}>25<span className="mut" style={{ fontSize: 20 }}>%</span></span>
+            <span style={{ fontSize: 40, fontWeight: 700, letterSpacing: "-0.04em" }}>{props.tasks.length ? Math.round((props.tasks.filter((task) => task.st === "done").length / props.tasks.length) * 100) : 0}<span className="mut" style={{ fontSize: 20 }}>%</span></span>
           </span>
           <span style={{ display: "flex", height: 10, borderRadius: 5, overflow: "hidden", gap: 3, width: "100%" }}>
             {(["done", "in_progress", "needs_input", "up_next"] as Status[]).flatMap((key) => props.tasks.filter((task) => task.st === key)).map((task) => (
@@ -373,21 +408,23 @@ function Overview(props: {
 }
 
 function Project(props: {
+  project: ProjectView;
   answered: boolean;
   answer: string;
-  tasks: ReturnType<typeof taskList>;
+  question: string;
+  options: string[];
+  tasks: BoardTask[];
   onAnswer: (text: string) => void;
   onGo: (view: View) => void;
   onManager: () => void;
   onPing: () => void;
   onQr: () => void;
 }) {
-  const agents = [
-    ["Claude Code", "Tom", "#5E8A6B", "Sort tenant emails", "Writing the sorting rules", "just now"],
-    ["OpenCode", "Sara", props.answered ? "#5E8A6B" : "#C98A2B", "Reply drafts", props.answered ? "Continuing with Sara's answer" : "Waiting for an answer on repair requests", "4 s ago"],
-    ["Grok Build", "Lena", "#5E8A6B", "No task", "Waiting for the next task", "12 s ago"],
-    ["Mock agent", "Spare", "#C9CCCF", "No task", "Offline", "9 min ago"],
-  ];
+  const agents = props.project.agents.map((agent) => {
+    const owner = asPerson(props.project.people.find((person) => person.id === agent.owner_id)?.name) ?? "Sara";
+    const task = props.project.tasks.find((item) => item.id === agent.current_task_id);
+    return [agent.name, owner, agent.online ? "#5E8A6B" : "#C9CCCF", task?.title ?? "No task", agent.now_doing ?? "Idle", agent.online ? "online" : "offline"] as const;
+  });
   return (
     <main className="main" style={{ display: "flex", flexDirection: "column", gap: 24, paddingTop: 24 }}>
       <header style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "12px 20px" }}>
@@ -408,22 +445,22 @@ function Project(props: {
       <section className="card" style={{ display: "flex", flexWrap: "wrap", gap: "16px 32px" }}>
         <div style={{ flex: "1 1 420px", minWidth: 0 }}>
           <p className="label">Client request</p>
-          <p style={{ marginTop: 8, fontSize: 17, lineHeight: 1.5 }}>Incoming tenant emails should be sorted automatically, and replies drafted from our knowledge base.</p>
+          <p style={{ marginTop: 8, fontSize: 17, lineHeight: 1.5 }}>{props.project.project.client_request}</p>
         </div>
         <div style={{ display: "flex", gap: 24, alignItems: "flex-end" }} className="small mut">
-          <div>Progress<p style={{ fontSize: 22, fontWeight: 700, color: "var(--ink)" }}>1 / 4</p></div>
-          <div>Open questions<p style={{ fontSize: 22, fontWeight: 700, color: props.answered ? "var(--ink)" : "var(--amberInk)" }}>{props.answered ? 0 : 1}</p></div>
+          <div>Progress<p style={{ fontSize: 22, fontWeight: 700, color: "var(--ink)" }}>{props.tasks.filter((task) => task.st === "done").length} / {props.tasks.length}</p></div>
+          <div>Open questions<p style={{ fontSize: 22, fontWeight: 700, color: props.project.open_questions.length ? "var(--amberInk)" : "var(--ink)" }}>{props.project.open_questions.length}</p></div>
         </div>
       </section>
-      {props.answered ? null : (
+      {props.question && !props.answered ? (
         <section className="card q-card" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "16px 24px" }}>
           <div style={{ flex: "1 1 420px", minWidth: 0 }}>
-            <p className="small" style={{ color: "var(--amberInk)", fontWeight: 600 }}>OpenCode asks Sara · Reply drafts from the knowledge base</p>
-            <p style={{ marginTop: 6, fontSize: 20, fontWeight: 600, lineHeight: 1.3 }}>{Q}</p>
+            <p className="small" style={{ color: "var(--amberInk)", fontWeight: 600 }}>An agent is waiting</p>
+            <p style={{ marginTop: 6, fontSize: 20, fontWeight: 600, lineHeight: 1.3 }}>{props.question}</p>
           </div>
-          <QuestionButtons answered={false} answer="" onAnswer={props.onAnswer} extra={<button type="button" className="btn ghost" onClick={props.onPing}><Bell />Ping Sara</button>} />
+          <QuestionButtons answered={false} answer="" options={props.options} onAnswer={props.onAnswer} extra={<button type="button" className="btn ghost" onClick={props.onPing}><Bell />Ping Sara</button>} />
         </section>
-      )}
+      ) : null}
       <section style={{ position: "relative", display: "flex", flexDirection: "column", gap: 12 }}>
         <div className="cursor" style={{ left: "30%", top: 110, animation: "drift1 9s ease-in-out infinite" }}><Cursor color="#5B6B82" /><span style={{ background: "#5B6B82" }}>Tom</span></div>
         <div className="cursor" style={{ left: "72%", top: 160, animation: "drift2 11s ease-in-out infinite" }}><Cursor color="#1E4954" /><span style={{ background: "#1E4954" }}>Lena</span></div>
@@ -478,8 +515,11 @@ function Project(props: {
 }
 
 function TaskView(props: {
+  project: ProjectView;
   answered: boolean;
   answer: string;
+  question: string;
+  options: string[];
   own: string;
   setOwn: (value: string) => void;
   onAnswer: (text: string) => void;
@@ -507,7 +547,7 @@ function TaskView(props: {
       <header style={{ display: "flex", flexWrap: "wrap", alignItems: "flex-end", justifyContent: "space-between", gap: 16 }}>
         <div>
           <Chip k={st} />
-          <h1 style={{ marginTop: 10, fontSize: 32, fontWeight: 700, letterSpacing: "-0.03em" }}>Reply drafts from the knowledge base</h1>
+          <h1 style={{ marginTop: 10, fontSize: 32, fontWeight: 700, letterSpacing: "-0.03em" }}>{props.project.tasks.find((task) => task.id === props.project.open_questions[0]?.task_id)?.title ?? props.project.tasks.find((task) => task.status === "needs_input")?.title ?? "Task"}</h1>
           <p className="mut" style={{ marginTop: 6 }}>Sara with OpenCode · in progress since 13:12</p>
         </div>
         <div style={{ display: "flex", gap: 8 }}>
@@ -517,11 +557,11 @@ function TaskView(props: {
       </header>
       <div style={{ display: "flex", flexWrap: "wrap", gap: 24, alignItems: "flex-start" }}>
         <div style={{ flex: "999 1 520px", minWidth: 0, display: "flex", flexDirection: "column", gap: 20 }}>
-          {props.answered ? null : (
+          {props.question && !props.answered ? (
             <section className="card q-card" style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-              <p className="small" style={{ fontWeight: 600, color: "var(--amberInk)" }}>Question from OpenCode · 2 min ago</p>
-              <p style={{ fontSize: 22, fontWeight: 600, lineHeight: 1.3 }}>{Q}</p>
-              <QuestionButtons answered={false} answer="" onAnswer={props.onAnswer} />
+              <p className="small" style={{ fontWeight: 600, color: "var(--amberInk)" }}>Open question</p>
+              <p style={{ fontSize: 22, fontWeight: 600, lineHeight: 1.3 }}>{props.question}</p>
+              <QuestionButtons answered={false} answer="" options={props.options} onAnswer={props.onAnswer} />
               <form
                 style={{ display: "flex", gap: 10 }}
                 onSubmit={(event: FormEvent) => { event.preventDefault(); props.onAnswer(props.own); }}
@@ -532,7 +572,7 @@ function TaskView(props: {
               </form>
               <p className="small mut">Anyone on the team can answer. The answer goes straight to the agent, and it continues immediately.</p>
             </section>
-          )}
+          ) : null}
           <section className="card">
             <p className="label">Right now</p>
             <p style={{ marginTop: 8, fontSize: 18, fontWeight: 500 }}>{props.answered ? "OpenCode: “Continuing with Sara's answer”" : "OpenCode is waiting for an answer on repair requests."}</p>
@@ -630,7 +670,7 @@ function Rights() {
   );
 }
 
-function Customer(props: { answered: boolean; answer: string; onAnswer: (text: string) => void; onBack: () => void }) {
+function Customer(props: { answered: boolean; answer: string; question: string; options: string[]; onAnswer: (text: string) => void; onBack: () => void }) {
   const steps: [string, Status, string, string][] = [
     ["Connect the shared mailbox", "done", "✓", "Done"],
     ["Sort incoming tenant emails", "in_progress", "•", "In progress"],
@@ -673,8 +713,8 @@ function Customer(props: { answered: boolean; answer: string; onAnswer: (text: s
         {props.answered ? <p style={{ color: "var(--greenInk)", fontWeight: 600 }}>Thanks! The decision has reached the team.</p> : (
           <section className="card q-card" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
             <p className="small" style={{ fontWeight: 600, color: "var(--amberInk)" }}>A question for you · from Sara on the team</p>
-            <h2 style={{ fontSize: 22, fontWeight: 600, lineHeight: 1.3 }}>Should we write a reply draft for repair requests, or only forward them to your caretaker?</h2>
-            <QuestionButtons answered={false} answer={props.answer} onAnswer={props.onAnswer} />
+            <h2 style={{ fontSize: 22, fontWeight: 600, lineHeight: 1.3 }}>{props.question || "No open question."}</h2>
+            <QuestionButtons answered={false} answer={props.answer} options={props.options} onAnswer={props.onAnswer} />
           </section>
         )}
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: 20 }}>
@@ -697,7 +737,7 @@ function Customer(props: { answered: boolean; answer: string; onAnswer: (text: s
   );
 }
 
-function Phone(props: { answered: boolean; step: Mobile; name: Person; onPick: (name: Person) => void; onAnswer: (text: string) => void; onReset: () => void; onBack: () => void }) {
+function Phone(props: { answered: boolean; step: Mobile; name: Person; question: string; options: string[]; onPick: (name: Person) => void; onAnswer: (text: string) => void; onReset: () => void; onBack: () => void }) {
   let body: ReactNode;
   if (props.step === "who") {
     body = (
@@ -719,9 +759,10 @@ function Phone(props: { answered: boolean; step: Mobile; name: Person; onPick: (
         <h1 style={{ marginTop: 8, fontSize: 28, fontWeight: 700, letterSpacing: "-0.03em", lineHeight: 1.1 }}>Hello {props.name}.<br /><span className="mut">OpenCode is waiting for an answer.</span></h1>
         <section style={{ background: "#fff", border: "2px solid var(--amber)", borderRadius: 24, padding: 20, display: "flex", flexDirection: "column", gap: 14, animation: "pulse 2.2s infinite" }}>
           <span className="hl" style={{ alignSelf: "flex-start", fontSize: 13, padding: "5px 12px 5px 9px" }}><i style={{ width: 8, height: 8 }} />Reply drafts</span>
-          <p style={{ fontSize: 21, fontWeight: 600, lineHeight: 1.3 }}>{Q}</p>
-          <button type="button" className="btn dark" style={{ width: "100%", minHeight: 52, fontSize: 16 }} onClick={() => props.onAnswer(OPTS[0])}>{OPTS[0]}</button>
-          <button type="button" className="btn" style={{ width: "100%", minHeight: 52, fontSize: 16 }} onClick={() => props.onAnswer(OPTS[1])}>{OPTS[1]}</button>
+          <p style={{ fontSize: 21, fontWeight: 600, lineHeight: 1.3 }}>{props.question || "No open question."}</p>
+          {props.options.map((option, index) => (
+            <button type="button" key={option} className={index === 0 ? "btn dark" : "btn"} style={{ width: "100%", minHeight: 52, fontSize: 16 }} onClick={() => props.onAnswer(option)}>{option}</button>
+          ))}
         </section>
       </div>
     );
@@ -819,8 +860,8 @@ function Manager(props: {
             <button type="button" key={item.id} onClick={() => props.onTopic(item.id)} style={{ border: 0, fontSize: 13, fontWeight: 500, padding: "0 14px", minHeight: 36, borderRadius: 999, background: item.id === props.topic ? "#1A1C21" : "#EAEAEC", color: item.id === props.topic ? "#fff" : "#1A1C21" }}>{item.label}</button>
           ))}
         </div>
-        <div style={{ alignSelf: "flex-end", maxWidth: "80%", background: "var(--ink)", color: "#fff", padding: "10px 14px", borderRadius: "18px 18px 4px 18px", fontSize: 15 }}>{label}</div>
-        <div style={{ background: "#fff", borderRadius: "18px 18px 18px 4px", padding: 16, boxShadow: "0 1px 3px rgba(0,0,0,.06)", display: "flex", flexDirection: "column", gap: 12 }}>
+        {props.turns.length === 0 ? <div style={{ alignSelf: "flex-end", maxWidth: "80%", background: "var(--ink)", color: "#fff", padding: "10px 14px", borderRadius: "18px 18px 4px 18px", fontSize: 15 }}>{label}</div> : null}
+        {props.turns.length === 0 ? <div style={{ background: "#fff", borderRadius: "18px 18px 18px 4px", padding: 16, boxShadow: "0 1px 3px rgba(0,0,0,.06)", display: "flex", flexDirection: "column", gap: 12 }}>
           <p style={{ fontSize: 15, lineHeight: 1.45 }}>{intro}</p>
           {rows.map(([title, detail, color, next]) => (
             <button type="button" key={title} onClick={() => props.onGo(next as View)} style={{ display: "flex", alignItems: "center", gap: 12, padding: "10px 12px", background: "var(--bg)", borderRadius: 12, border: 0, textAlign: "left", color: "var(--ink)" }}>
@@ -830,7 +871,7 @@ function Manager(props: {
             </button>
           ))}
           {props.topic === "stuck" && !props.answered ? <button type="button" className="btn" style={{ alignSelf: "flex-start", background: "var(--tealBg)", color: "var(--teal)", minHeight: 40 }} onClick={props.onPing}><Bell />Ping Sara</button> : null}
-        </div>
+        </div> : null}
         {props.turns.map((turn, index) => (
           <div key={`${turn.role}-${index}`} style={{ alignSelf: turn.role === "user" ? "flex-end" : "flex-start", maxWidth: "80%", background: turn.role === "user" ? "var(--ink)" : "#fff", color: turn.role === "user" ? "#fff" : "var(--ink)", padding: "10px 14px", borderRadius: turn.role === "user" ? "18px 18px 4px 18px" : "18px 18px 18px 4px", fontSize: 15, lineHeight: 1.45, boxShadow: turn.role === "manager" ? "0 1px 3px rgba(0,0,0,.06)" : undefined }}>{turn.text}</div>
         ))}
