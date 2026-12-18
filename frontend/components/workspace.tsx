@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { answerQuestion, getProjectView, type ProjectView } from "@/lib/api";
-import { PrototypeApp } from "@/components/prototype-app";
+import { QuorumApp } from "@/components/quorum-app";
 
 type Props = {
   initial: ProjectView;
@@ -48,7 +48,10 @@ export function Workspace({ initial }: Props) {
           {error}
         </p>
       ) : null}
-      <PrototypeApp view={view} onAnswer={(text) => void onAnswer(text)} />
+      <QuorumApp
+        answered={view.open_questions.length === 0}
+        onAnswer={(text) => void onAnswer(text)}
+      />
     </>
   );
 }
