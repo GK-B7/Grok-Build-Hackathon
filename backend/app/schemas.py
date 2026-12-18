@@ -155,3 +155,31 @@ class NextTaskResult(BaseModel):
 
 class Ok(BaseModel):
     ok: bool
+
+
+class AgentHealth(BaseModel):
+    """Heartbeat for one agent.
+
+    online uses the same one-minute window as Agent.online.
+    stale means last_seen is missing or older than the requested timeout.
+    disconnected_while_working means the heartbeat is stale while the current
+    task is still in_progress or needs_input.
+    """
+
+    agent_id: UUID
+    name: str
+    kind: AgentKind
+    last_seen: datetime | None = None
+    online: bool
+    stale: bool
+    current_task_id: UUID | None = None
+    task_status: TaskStatus | None = None
+    now_doing: str | None = None
+    disconnected_while_working: bool
+
+
+class AgentHealthReport(BaseModel):
+    agents: list[AgentHealth]
+    stale_agents: list[AgentHealth]
+    disconnected_while_working: list[AgentHealth]
+    stuck_tasks: list[Task]

@@ -15,6 +15,8 @@ from fastapi import HTTPException
 
 from app.schemas import (
     Agent,
+    AgentHealth,
+    AgentHealthReport,
     AnswerQuestion,
     CreateTask,
     Event,
@@ -92,6 +94,13 @@ def _is_online(value: Any) -> bool:
     if seen is None:
         return False
     return _now() - seen <= ONLINE_AFTER
+
+
+def _is_stale(value: Any, timeout_seconds: int) -> bool:
+    seen = _parse_dt(value)
+    if seen is None:
+        return True
+    return _now() - seen > timedelta(seconds=timeout_seconds)
 
 
 def _rows(response) -> list[dict]:
@@ -499,4 +508,87 @@ def add_event(
             "payload": payload or {},
             "created_at": _now_iso(),
         },
+    )
+
+
+_WORKING = {TaskStatus.in_progress, TaskStatus.needs_input}
+
+
+def _agent_rows() -> list[dict]:
+    return _rows(_sb().table("agents").select("*").order("id").execute())
+
+
+def _tasks_for(ids: list[str]) -> dict[str, dict]:
+    if not ids:
+        return {}
+    rows = _rows(_sb().table("tasks").select("*").in_("id", ids).execute())
+    return {row["id"]: row for row in rows}
+
+
+def _health(row: dict, timeout_seconds: int, tasks: dict[str, dict]) -> AgentHealth:
+    agent = _agent(row)
+    task_row = tasks.get(str(row["current_task_id"])) if row.get("current_task_id") else None
+    status = TaskStatus(task_row["status"]) if task_row else None
+    stale = _is_stale(row.get("last_seen"), timeout_seconds)
+    return AgentHealth(
+        agent_id=agent.id,
+        name=agent.name,
+        kind=agent.kind,
+        last_seen=agent.last_seen,
+        online=agent.online,
+        stale=stale,
+        current_task_id=agent.current_task_id,
+        task_status=status,
+        now_doing=agent.now_doing,
+        disconnected_while_working=stale and status in _WORKING,
+    )
+
+
+def get_agent_health(agent_id: UUID, timeout_seconds: int = 60) -> AgentHealth | None:
+    """Return heartbeat and stuck-work flags for one agent, or None if missing."""
+    row = _by_id("agents", agent_id)
+    if row is None:
+        return None
+    task_id = row.get("current_task_id")
+    tasks = _tasks_for([task_id] if task_id else [])
+    return _health(row, timeout_seconds, tasks)
+
+
+def get_stale_agents(timeout_seconds: int = 60) -> list[Agent]:
+    """Return agents with no heartbeat inside the timeout."""
+    return [
+        _agent(row)
+        for row in _agent_rows()
+        if _is_stale(row.get("last_seen"), timeout_seconds)
+    ]
+
+
+def get_stuck_tasks(timeout_minutes: int = 10) -> list[Task]:
+    """Return in-progress and needs-input tasks that have not changed in time."""
+    cutoff = _now() - timedelta(minutes=timeout_minutes)
+    rows = _rows(
+        _sb()
+        .table("tasks")
+        .select("*")
+        .in_("status", [TaskStatus.in_progress.value, TaskStatus.needs_input.value])
+        .execute()
+    )
+    stuck = []
+    for row in rows:
+        updated = _parse_dt(row.get("updated_at"))
+        if updated is None or updated < cutoff:
+            stuck.append(_task(row))
+    return stuck
+
+
+def agent_health_report(timeout_seconds: int = 60, timeout_minutes: int = 10) -> AgentHealthReport:
+    """Summarize stale agents, agents who dropped mid-task, and stuck tasks."""
+    rows = _agent_rows()
+    tasks = _tasks_for([row["current_task_id"] for row in rows if row.get("current_task_id")])
+    agents = [_health(row, timeout_seconds, tasks) for row in rows]
+    return AgentHealthReport(
+        agents=agents,
+        stale_agents=[item for item in agents if item.stale],
+        disconnected_while_working=[item for item in agents if item.disconnected_while_working],
+        stuck_tasks=get_stuck_tasks(timeout_minutes),
     )
