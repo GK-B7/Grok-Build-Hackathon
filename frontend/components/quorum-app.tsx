@@ -7,9 +7,11 @@ import data from "@/lib/quorum-data.json";
 import { QuorumMobile } from "@/components/quorum-mobile";
 import { QuorumExtra } from "@/components/quorum-extra";
 import { designPage, extraKind, hashToPath } from "@/lib/quorum-routes";
-import { answerFor, applyFixes, closeOpenDialog, focusDialog, memberFromName, type PingMember, type QuoTurn } from "@/lib/quorum-fixes";
+import { applyFixes, closeOpenDialog, focusDialog, memberFromName, type PingMember, type QuoTurn } from "@/lib/quorum-fixes";
 
 type Scope = Record<string, unknown>;
+
+export type ChatTurn = { role: "user" | "manager"; text: string };
 
 type DesignPage = {
   css: string;
@@ -29,6 +31,16 @@ type DesignData = {
 const design = data as DesignData;
 
 let liveBoard: Board | null = null;
+let liveTurns: ChatTurn[] = [];
+let liveSending = false;
+let liveAsk: ((text: string) => void) | null = null;
+
+const MANAGER_PROMPTS = [
+  "Who is working on what?",
+  "Where are we stuck?",
+  "Which agents is Tom running?",
+  "Lindenhof status in 3 sentences",
+];
 
 const PERSON_COLOR: Record<string, string> = {
   Lena: "#1E4954",
@@ -214,48 +226,26 @@ function applyBoard(name: string, vals: Scope, board: Board | null): Scope {
     };
   }
   if (name === "Manager") {
-    const asked = String(vals.asked ?? "");
-    let intro = "The people and agents on this project:";
-    let rows = board.agents.map((agent) => ({
-      a: `${agent.owner} · ${agent.kind}`,
-      b: `${agent.task}. ${agent.now}`,
-      c: agent.online ? "#1E4954" : "#8A8F94",
-              href: "/projects/lindenhof",
-    }));
-    if (asked.startsWith("Where")) {
-      intro = board.question ? "One spot needs a person right now:" : "Nothing is waiting on a person.";
-      rows = [
-        ...(board.question
-          ? [{
-              a: `${board.question.taskTitle} (${board.question.askedOf}, ${board.question.asker})`,
-              b: board.question.text,
-              c: "#C98A2B",
-              href: "/tasks",
-            }]
-          : []),
-        ...board.tasks
-          .filter((task) => task.st === "up_next")
-          .map((task) => ({
-            a: task.title,
-            b: `${task.person} · ${task.agent}`,
-            c: "#8A8F94",
-              href: "/projects/lindenhof",
-          })),
-      ];
-    } else if (asked.startsWith("Tom")) {
-      const tom = board.agents.filter((agent) => agent.owner === "Tom");
-      intro = tom.length ? "Tom's agents:" : "Tom has no agent on this project.";
-      rows = tom.map((agent) => ({
-        a: agent.kind,
-        b: `${agent.online ? "Online" : "Offline"} · ${agent.task} · ${agent.now}`,
-        c: agent.online ? "#5E8A6B" : "#C9CCCF",
-              href: "/projects/lindenhof",
-      }));
-    } else if (asked.includes("status")) {
-      intro = `${board.projectName} for ${board.client}: ${board.done} of ${board.total} tasks done.`;
-      rows = [{ a: "Open project", b: board.clientRequest, c: "#1E4954", href: "/projects/lindenhof" }];
-    }
-    return { ...vals, ...shared, intro, rows, hasAction: Boolean(board.question) && asked.startsWith("Where") };
+    const lastUser = [...liveTurns].reverse().find((turn) => turn.role === "user");
+    const lastManager = [...liveTurns].reverse().find((turn) => turn.role === "manager");
+    const intro = liveSending
+      ? "Reading tasks, agents, and open questions…"
+      : (lastManager?.text ??
+        "Ask about status, people, or agents. I can also answer a question, assign a task, or leave a note.");
+    return {
+      ...vals,
+      ...shared,
+      asked: lastUser?.text ?? "Ask a question",
+      intro,
+      rows: [],
+      hasAction: false,
+      qs: MANAGER_PROMPTS.map((label) => ({
+        label,
+        bg: lastUser?.text === label ? "#1A1C21" : "#EAEAEC",
+        fg: lastUser?.text === label ? "#fff" : "#1A1C21",
+        pick: () => liveAsk?.(label),
+      })),
+    };
   }
   if (name === "Kunde") {
     const mark: Record<BoardTask["st"], [string, string, string, string]> = {
@@ -480,6 +470,102 @@ function morph(current: Node, next: Node) {
 
 let afterRender: ((root: HTMLElement | ShadowRoot) => void) | null = null;
 
+function appendInline(parent: HTMLElement, text: string) {
+  for (const part of text.split(/(\*\*[^*]+\*\*)/g)) {
+    if (!part) continue;
+    if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
+      const strong = document.createElement("strong");
+      strong.textContent = part.slice(2, -2);
+      parent.appendChild(strong);
+    } else {
+      parent.appendChild(document.createTextNode(part));
+    }
+  }
+}
+
+function fillReply(target: HTMLElement, text: string) {
+  target.replaceChildren();
+  const lines = text.replace(/\r/g, "").split("\n");
+  let list: HTMLUListElement | null = null;
+  const flush = () => {
+    if (!list) return;
+    target.appendChild(list);
+    list = null;
+  };
+  for (const line of lines) {
+    const bullet = line.match(/^\s*(?:[-*•]|\d+\.)\s+(.*)$/);
+    if (bullet) {
+      if (!list) {
+        list = document.createElement("ul");
+        list.style.cssText = "margin:8px 0 0;padding:0 0 0 18px;display:flex;flex-direction:column;gap:6px";
+      }
+      const item = document.createElement("li");
+      item.style.cssText = "font-size:14px;line-height:1.45";
+      appendInline(item, bullet[1]);
+      list.appendChild(item);
+      continue;
+    }
+    flush();
+    if (!line.trim()) continue;
+    const paragraph = document.createElement("p");
+    paragraph.style.cssText = "margin:8px 0 0;font-size:14px;line-height:1.45";
+    appendInline(paragraph, line.trim());
+    target.appendChild(paragraph);
+  }
+  flush();
+  const first = target.firstElementChild as HTMLElement | null;
+  if (first) first.style.marginTop = "0";
+}
+
+function bubble(role: "user" | "manager", text: string) {
+  const wrap = document.createElement("div");
+  wrap.style.cssText = role === "user"
+    ? "align-self:flex-end;max-width:86%;background:#1A1C21;color:#fff;padding:10px 14px;border-radius:18px 18px 4px 18px;font-size:15px;line-height:1.4"
+    : "align-self:stretch;background:#fff;border-radius:18px 18px 18px 4px;padding:14px 16px;box-shadow:0 1px 3px rgba(0,0,0,.06)";
+  if (role === "user") wrap.textContent = text;
+  else fillReply(wrap, text);
+  return wrap;
+}
+
+function paintChat(root: HTMLElement | ShadowRoot) {
+  const wrap = [...root.children].find((node) => node instanceof HTMLElement && node.tagName === "DIV") as HTMLElement | undefined;
+  const scroll = wrap?.children[1] as HTMLElement | undefined;
+  const asked = scroll?.children[2] as HTMLElement | undefined;
+  const card = scroll?.children[3] as HTMLElement | undefined;
+  if (!scroll || !asked || !card) return;
+  asked.style.display = "none";
+  card.replaceChildren();
+  card.style.cssText = "display:flex;flex-direction:column;gap:10px;background:transparent;box-shadow:none;padding:0";
+  if (liveTurns.length === 0 && !liveSending) {
+    card.appendChild(bubble("manager", "Ask about status, people, or agents. I can also answer a question, assign a task, or leave a note."));
+  }
+  for (const turn of liveTurns) card.appendChild(bubble(turn.role, turn.text));
+  if (liveSending) {
+    const wait = document.createElement("div");
+    wait.style.cssText = "align-self:stretch;background:#fff;border-radius:18px 18px 18px 4px;padding:14px 16px;box-shadow:0 1px 3px rgba(0,0,0,.06);display:flex;align-items:center;gap:10px;color:#6A6F74;font-size:14px";
+    const dots = document.createElement("span");
+    dots.setAttribute("aria-hidden", "true");
+    dots.style.cssText = "display:inline-flex;gap:4px";
+    for (let i = 0; i < 3; i++) {
+      const dot = document.createElement("span");
+      dot.style.cssText = `width:6px;height:6px;border-radius:50%;background:#1E4954;opacity:.35;animation:mgrdot 1s ${i * 0.15}s ease-in-out infinite`;
+      dots.appendChild(dot);
+    }
+    const label = document.createElement("span");
+    label.textContent = "Reading tasks, agents, and open questions…";
+    wait.append(dots, label);
+    card.appendChild(wait);
+  }
+  if (!root.querySelector("#mgr-chat-style")) {
+    const style = document.createElement("style");
+    style.id = "mgr-chat-style";
+    style.textContent = "@keyframes mgrdot{50%{opacity:1;transform:translateY(-2px)}}";
+    root.appendChild(style);
+  }
+  const latestUser = [...card.children].reverse().find((node) => node instanceof HTMLElement && node.style.alignSelf === "flex-end") as HTMLElement | undefined;
+  scroll.scrollTop = latestUser ? Math.max(0, latestUser.offsetTop - 8) : scroll.scrollHeight;
+}
+
 function renderInto(name: string, inst: DCLogic & { renderVals?: () => Scope }, root: HTMLElement | ShadowRoot, withCss: boolean, onClick: (event: Event, el: Host) => void) {
   let vals: Scope = {};
   try {
@@ -497,6 +583,7 @@ function renderInto(name: string, inst: DCLogic & { renderVals?: () => Scope }, 
   const counter = { n: 0 };
   templateOf(name).content.childNodes.forEach((child) => proc(child, vals, frag, inst, counter, onClick));
   morph(root, frag);
+  if (name === "Manager") paintChat(root);
   root.querySelectorAll("*").forEach((node) => {
     const host = node as Host;
     if (!host.__kid) return;
@@ -530,6 +617,21 @@ function answerFromClick(event: Event) {
   return "";
 }
 
+function fieldById(id: string): HTMLInputElement | null {
+  const visit = (root: Document | ShadowRoot): HTMLInputElement | null => {
+    const direct = root.getElementById(id);
+    if (direct instanceof HTMLInputElement) return direct;
+    for (const node of Array.from(root.querySelectorAll("*"))) {
+      const shadow = (node as HTMLElement).shadowRoot;
+      if (!shadow) continue;
+      const found = visit(shadow);
+      if (found) return found;
+    }
+    return null;
+  };
+  return visit(document);
+}
+
 function subscribeMobile(onChange: () => void) {
   const media = window.matchMedia("(max-width: 800px)");
   media.addEventListener("change", onChange);
@@ -544,23 +646,36 @@ export function QuorumApp({
   board,
   answered,
   onAnswer,
+  turns,
+  sending,
+  onAsk,
 }: {
   board: Board;
   answered: boolean;
   onAnswer: (text: string) => void;
+  turns: ChatTurn[];
+  sending: boolean;
+  onAsk: (text: string) => void;
 }) {
   const mobile = useSyncExternalStore(subscribeMobile, mobileSnapshot, () => false);
   const pathname = usePathname() || "/";
   const router = useRouter();
+  liveBoard = board;
+  liveTurns = turns;
+  liveSending = sending;
+  liveAsk = onAsk;
   const stage = useRef<HTMLDivElement>(null);
   const answeredRef = useRef(answered);
   const answerRef = useRef(onAnswer);
+  const askRef = useRef(onAsk);
   const redraw = useRef<(() => void) | null>(null);
   const extra = extraKind(pathname);
   useEffect(() => {
     answeredRef.current = answered;
     answerRef.current = onAnswer;
-  }, [answered, onAnswer]);
+    askRef.current = onAsk;
+    liveAsk = onAsk;
+  }, [answered, onAnswer, onAsk]);
 
   useEffect(() => {
     const next = hashToPath(window.location.hash);
@@ -570,8 +685,10 @@ export function QuorumApp({
   // Declared before the build effect so the first build already has live data.
   useEffect(() => {
     liveBoard = board;
+    liveTurns = turns;
+    liveSending = sending;
     redraw.current?.();
-  }, [answered, board]);
+  }, [answered, board, turns, sending]);
 
   useEffect(() => {
     if (mobile || extra) return;
@@ -601,13 +718,11 @@ export function QuorumApp({
     }
 
     function openQuo(question: string) {
-      fix.quo = answerFor(question, answeredRef.current);
-      inst?.setState({ ov: "manager" });
+      askManager(question);
     }
 
     function askQuo(question: string) {
-      fix.quo = answerFor(question, answeredRef.current);
-      inst?.__render?.();
+      askManager(question);
     }
 
     function runFixes() {
@@ -662,6 +777,14 @@ export function QuorumApp({
       else window.scrollTo(0, 0);
     }
 
+    function askManager(text: string, input?: HTMLInputElement | null) {
+      const value = text.trim();
+      if (!value || liveSending) return;
+      inst?.setState({ ov: "manager" });
+      if (input) input.value = "";
+      askRef.current(value);
+    }
+
     function onDocClick(event: MouseEvent) {
       const path = event.composedPath();
       const button = path.find((node) => node instanceof HTMLButtonElement) as HTMLButtonElement | undefined;
@@ -674,8 +797,8 @@ export function QuorumApp({
         fix.ping = memberFromName("Sara", answeredRef.current);
       }
       const chip = button ? (button.textContent || "").replace(/\s+/g, " ").trim() : "";
-      if (chip && ["Who is working on what?", "Where are we stuck?", "Which agents is Tom running?", "Lindenhof status in 3 sentences", "Ask Quo"].some((label) => chip.includes(label) || label === chip)) {
-        fix.quo = answerFor(chip === "Ask Quo" || chip.includes("your project manager") ? "Who is working on what?" : chip, answeredRef.current);
+      if (MANAGER_PROMPTS.includes(chip)) {
+        askManager(chip);
       }
       const link = path.find((node) => node instanceof HTMLAnchorElement) as HTMLAnchorElement | undefined;
       const href = link?.getAttribute("href") || "";
@@ -696,12 +819,40 @@ export function QuorumApp({
       closeOpenDialog(root);
     }
 
+    function onDocSubmit(event: Event) {
+      const form = event.composedPath().find((node) => node instanceof HTMLFormElement) as HTMLFormElement | undefined;
+      if (!form) return;
+      const ask = form.querySelector("#ask");
+      if (ask instanceof HTMLInputElement) {
+        event.preventDefault();
+        askManager(ask.value, ask);
+        return;
+      }
+      const manager = fieldById("m");
+      if (manager && (form.contains(manager) || event.composedPath().includes(manager))) {
+        event.preventDefault();
+        askManager(manager.value, manager);
+      }
+    }
+
+    function onDocKey(event: KeyboardEvent) {
+      if (event.key !== "Enter" || event.shiftKey) return;
+      const target = event.composedPath().find((node) => node instanceof HTMLInputElement) as HTMLInputElement | undefined;
+      if (!target || (target.id !== "ask" && target.id !== "m")) return;
+      event.preventDefault();
+      askManager(target.value, target);
+    }
+
     show();
     document.addEventListener("click", onDocClick, true);
+    document.addEventListener("submit", onDocSubmit);
+    document.addEventListener("keydown", onDocKey);
     window.addEventListener("keydown", onKey);
     return () => {
       afterRender = null;
       document.removeEventListener("click", onDocClick, true);
+      document.removeEventListener("submit", onDocSubmit);
+      document.removeEventListener("keydown", onDocKey);
       window.removeEventListener("keydown", onKey);
       document.getElementById("quorum-page")?.remove();
       document.body.style.background = "";

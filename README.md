@@ -1,10 +1,12 @@
 # Beyond the Terminal
 
-A team and their coding agents run one client project together: a task board, an agent panel, and question cards. The API reads and writes Supabase through `backend/app/db.py`.
+A team and their coding agents run one client project together: a task board, an agent panel, question cards, and a program-manager chat. The API reads and writes Supabase through `backend/app/db.py`. The manager chat is `POST /chat`; it reads the live board and can answer a question, assign a task, or leave a note for an agent.
 
-The UI lives in `frontend/`. The API and agent tools live in `backend/`.
+The UI lives in `frontend/`. The API, manager, and agent tools live in `backend/`.
 
 ## Run
+
+Copy `.env.example` to `.env` first. The API needs `XAI_API_KEY` for the manager chat.
 
 Start the API (http://localhost:8000, docs at /docs):
 
@@ -19,6 +21,8 @@ Start the web app (http://localhost:3000):
 cd frontend
 npm run dev
 ```
+
+Ask the manager from the overview box, a quick-access chip, or **Ask Quo**. Answers use the live project data.
 
 Call the agent tools:
 
@@ -38,7 +42,16 @@ cd backend
 
 `--speed 4` shortens the pauses between progress lines. Tokens and client configs are in `agents/`.
 
-Reset the database to the Lindenhof seed (migration, then a full wipe, then seed):
+The Pydantic AI demo agents, with the same tokens, run from `demo/`:
+
+```bash
+cd demo
+uv run python run_agents.py
+```
+
+`--speed 3` is the rehearsal pace. Details are in `demo/README.md`.
+
+Reset the database to the Lindenhof seed:
 
 ```bash
 cd backend
@@ -47,7 +60,7 @@ uv run python ../scripts/reset.py
 
 ## Run with Docker
 
-The app (API + MCP server, and the web UI) runs from `docker-compose.yml`. It reads `.env` for the Supabase keys.
+The app (API + MCP server, and the web UI) runs from `docker-compose.yml`. It reads `.env` for the Supabase keys and `XAI_API_KEY`.
 
 ```bash
 docker compose up --build -d          # web :3000, API :8000, MCP :8000/mcp
@@ -93,6 +106,6 @@ That writes `frontend/lib/api-types.ts`. Do not edit that file by hand.
 
 ## Environment
 
-Copy `.env.example` to `.env`. Each line says which part reads it. `SUPABASE_SERVICE_ROLE_KEY` stays in the API and never goes in `frontend/`. The reset script reads that key (or `SUPABASE_SECRET_KEY`) and reloads the Lindenhof seed through the API.
+Copy `.env.example` to `.env`. Each line says which part reads it. `SUPABASE_SERVICE_ROLE_KEY` stays in the API and never goes in `frontend/`. The reset script reads that key (or `SUPABASE_SECRET_KEY`) and reloads the Lindenhof seed. `XAI_API_KEY` stays in the API and is used by `POST /chat`.
 
 Seeded agent tokens, one per agent: `grok-build-lena`, `claude-code-tom`, `sara-opencode`, `mock-agent`. The project id the UI already calls is `00000000-0000-0000-0000-000000000001`.
