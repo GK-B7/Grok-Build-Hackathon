@@ -4,7 +4,7 @@ Uses the Supabase API (SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY, or
 SUPABASE_SECRET_KEY). Safe to run any number of times. Does not print secrets.
 
 The ids match backend/app/fixtures.py. The live agent_tokens table allows one
-token per agent. Tokens: lena-grok, tom-claude, phase-1 (Sara's OpenCode), mock.
+token per agent. Tokens: grok-build-lena, claude-code-tom, sara-opencode, mock-agent.
 """
 
 import os
@@ -98,6 +98,7 @@ def _seed(sb) -> None:
                 "now_doing": None,
                 "last_seen": now,
                 "plan": [],
+                "plan_step": None,
             },
             {
                 "id": CLAUDE,
@@ -107,7 +108,13 @@ def _seed(sb) -> None:
                 "owner_id": TOM,
                 "now_doing": "Writing the sorting rules",
                 "last_seen": now,
-                "plan": [],
+                "plan": [
+                    "Read 20 sample tenant emails",
+                    "Find the main categories",
+                    "Write the sorting rules",
+                    "Test the rules on the samples",
+                ],
+                "plan_step": 3,
             },
             {
                 "id": OPENCODE,
@@ -117,7 +124,13 @@ def _seed(sb) -> None:
                 "owner_id": SARA,
                 "now_doing": "Waiting for Sara's answer",
                 "last_seen": now,
-                "plan": [],
+                "plan": [
+                    "Read the knowledge base",
+                    "Draft reply templates",
+                    "Handle repair requests",
+                    "Test drafts on sample emails",
+                ],
+                "plan_step": 3,
             },
             {
                 "id": MOCK,
@@ -242,14 +255,74 @@ def _seed(sb) -> None:
                 },
                 "created_at": "2026-12-18T11:50:00+00:00",
             },
+            {
+                "project_id": PROJECT_ID,
+                "type": "agent_update",
+                "task_id": TASK_SORT,
+                "actor_agent_id": CLAUDE,
+                "payload": {
+                    "step": "Reading 20 sample tenant emails",
+                    "detail": "Pulling the latest mail from the shared mailbox.",
+                    "plan_step": 1,
+                },
+                "created_at": "2026-12-18T11:10:00+00:00",
+            },
+            {
+                "project_id": PROJECT_ID,
+                "type": "agent_update",
+                "task_id": TASK_SORT,
+                "actor_agent_id": CLAUDE,
+                "payload": {
+                    "step": "Finding the main categories",
+                    "detail": "Most mail is repairs, rent, or complaints.",
+                    "plan_step": 2,
+                },
+                "created_at": "2026-12-18T11:25:00+00:00",
+            },
+            {
+                "project_id": PROJECT_ID,
+                "type": "agent_update",
+                "task_id": TASK_SORT,
+                "actor_agent_id": CLAUDE,
+                "payload": {
+                    "step": "Writing the sorting rules",
+                    "detail": "Rules for repairs, rent and complaints; repairs are 30% of the samples.",
+                    "plan_step": 3,
+                },
+                "created_at": "2026-12-18T11:40:00+00:00",
+            },
+            {
+                "project_id": PROJECT_ID,
+                "type": "agent_update",
+                "task_id": TASK_DRAFTS,
+                "actor_agent_id": OPENCODE,
+                "payload": {
+                    "step": "Reading the knowledge base",
+                    "detail": "House rules and the repair policy are in the handbook.",
+                    "plan_step": 1,
+                },
+                "created_at": "2026-12-18T11:15:00+00:00",
+            },
+            {
+                "project_id": PROJECT_ID,
+                "type": "agent_update",
+                "task_id": TASK_DRAFTS,
+                "actor_agent_id": OPENCODE,
+                "payload": {
+                    "step": "Drafting reply templates",
+                    "detail": "Templates for rent questions are ready; repairs still need a decision.",
+                    "plan_step": 2,
+                },
+                "created_at": "2026-12-18T11:35:00+00:00",
+            },
         ]
     ).execute()
     sb.table("agent_tokens").insert(
         [
-            {"token": "lena-grok", "agent_id": GROK},
-            {"token": "tom-claude", "agent_id": CLAUDE},
-            {"token": "phase-1", "agent_id": OPENCODE},
-            {"token": "mock", "agent_id": MOCK},
+            {"token": "grok-build-lena", "agent_id": GROK},
+            {"token": "claude-code-tom", "agent_id": CLAUDE},
+            {"token": "sara-opencode", "agent_id": OPENCODE},
+            {"token": "mock-agent", "agent_id": MOCK},
         ]
     ).execute()
 
@@ -261,7 +334,7 @@ def _check(sb) -> None:
         "agents": 4,
         "tasks": 4,
         "questions": 1,
-        "events": 6,
+        "events": 11,
         "agent_tokens": 4,
     }
     for table, count in expected.items():

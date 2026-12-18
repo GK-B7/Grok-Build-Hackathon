@@ -72,6 +72,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/agents/{agent_id}/notes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Post Note */
+        post: operations["post_note_agents__agent_id__notes_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/health/agents": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read Agent Health */
+        get: operations["read_agent_health_health_agents_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -96,6 +130,57 @@ export interface components {
             last_seen?: string | null;
             /** Online */
             online: boolean;
+            /** Plan */
+            plan?: string[];
+            /** Plan Step */
+            plan_step?: number | null;
+            /** Recent Updates */
+            recent_updates?: components["schemas"]["Event"][];
+            /** Recent Notes */
+            recent_notes?: components["schemas"]["Note"][];
+        };
+        /**
+         * AgentHealth
+         * @description Heartbeat for one agent.
+         *
+         *     online uses the same one-minute window as Agent.online.
+         *     stale means last_seen is missing or older than the requested timeout.
+         *     disconnected_while_working means the heartbeat is stale while the current
+         *     task is still in_progress or needs_input.
+         */
+        AgentHealth: {
+            /**
+             * Agent Id
+             * Format: uuid
+             */
+            agent_id: string;
+            /** Name */
+            name: string;
+            kind: components["schemas"]["AgentKind"];
+            /** Last Seen */
+            last_seen?: string | null;
+            /** Online */
+            online: boolean;
+            /** Stale */
+            stale: boolean;
+            /** Current Task Id */
+            current_task_id?: string | null;
+            task_status?: components["schemas"]["TaskStatus"] | null;
+            /** Now Doing */
+            now_doing?: string | null;
+            /** Disconnected While Working */
+            disconnected_while_working: boolean;
+        };
+        /** AgentHealthReport */
+        AgentHealthReport: {
+            /** Agents */
+            agents: components["schemas"]["AgentHealth"][];
+            /** Stale Agents */
+            stale_agents: components["schemas"]["AgentHealth"][];
+            /** Disconnected While Working */
+            disconnected_while_working: components["schemas"]["AgentHealth"][];
+            /** Stuck Tasks */
+            stuck_tasks: components["schemas"]["Task"][];
         };
         /**
          * AgentKind
@@ -151,6 +236,32 @@ export interface components {
         HTTPValidationError: {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
+        };
+        /** Note */
+        Note: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Agent Id
+             * Format: uuid
+             */
+            agent_id: string;
+            /** Task Id */
+            task_id?: string | null;
+            /** Author Id */
+            author_id?: string | null;
+            /** Text */
+            text: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Delivered At */
+            delivered_at?: string | null;
         };
         /** Person */
         Person: {
@@ -225,6 +336,16 @@ export interface components {
              * Format: date-time
              */
             created_at: string;
+        };
+        /** SendNote */
+        SendNote: {
+            /** Text */
+            text: string;
+            /**
+             * Author Id
+             * Format: uuid
+             */
+            author_id: string;
         };
         /** Task */
         Task: {
@@ -406,6 +527,73 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Question"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    post_note_agents__agent_id__notes_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                agent_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SendNote"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Note"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    read_agent_health_health_agents_get: {
+        parameters: {
+            query?: {
+                timeout_seconds?: number;
+                timeout_minutes?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentHealthReport"];
                 };
             };
             /** @description Validation Error */

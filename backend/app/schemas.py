@@ -60,6 +60,7 @@ class Agent(BaseModel):
     plan: list[str] = Field(default_factory=list)
     plan_step: int | None = None
     recent_updates: list["Event"] = Field(default_factory=list)
+    recent_notes: list["Note"] = Field(default_factory=list)
 
 
 class Task(BaseModel):
@@ -158,6 +159,7 @@ class SendNote(BaseModel):
 class MyTask(BaseModel):
     task: Task | None
     client_request: str
+    question_id: UUID | None = None
     next_action: str = ""
     team_notes: list[Note] = Field(default_factory=list)
 
