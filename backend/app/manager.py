@@ -25,13 +25,11 @@ _lock = asyncio.Lock()
 
 db._load_env()
 _api_key = os.environ.get("XAI_API_KEY", "")
-if not _api_key:
-    raise RuntimeError("Set XAI_API_KEY in .env")
 
 manager = Agent(
     OpenAIChatModel(
         os.environ.get("XAI_MODEL", "grok-4.7"),
-        provider=OpenAIProvider(base_url="https://api.x.ai/v1", api_key=_api_key),
+        provider=OpenAIProvider(base_url="https://api.x.ai/v1", api_key=_api_key or "missing"),
     ),
     instructions=(
         "You are the program manager for one client project. "
@@ -153,6 +151,8 @@ async def chat(message: str) -> str:
     text = message.strip()
     if not text:
         raise ValueError("message is empty")
+    if not os.environ.get("XAI_API_KEY", ""):
+        raise RuntimeError("Set XAI_API_KEY in .env")
     async with _lock:
         result = await manager.run(
             text,

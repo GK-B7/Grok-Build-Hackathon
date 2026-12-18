@@ -29,6 +29,7 @@ async function readJson<T>(response: Response, label: string): Promise<T> {
 export async function getProjectView(id: string): Promise<ProjectView> {
   const response = await fetch(`${API_URL}/projects/${id}`, {
     cache: "no-store",
+    signal: AbortSignal.timeout(2500),
   });
   return readJson<ProjectView>(response, `GET /projects/${id}`);
 }

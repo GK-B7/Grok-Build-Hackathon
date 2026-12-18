@@ -495,6 +495,7 @@ export function QuorumApp({
   const stage = useRef<HTMLDivElement>(null);
   const answeredRef = useRef(answered);
   const answerRef = useRef(onAnswer);
+  const boardRef = useRef(board);
   const redraw = useRef<(() => void) | null>(null);
   const extra = extraKind(pathname);
   useEffect(() => {
@@ -509,7 +510,7 @@ export function QuorumApp({
 
   useEffect(() => {
     if (mobile || extra) return;
-    liveBoard = board;
+    liveBoard = boardRef.current;
     const root = stage.current;
     if (!root) return;
     let inst: (DCLogic & { renderVals?: () => Scope }) | null = null;
@@ -641,9 +642,10 @@ export function QuorumApp({
       document.getElementById("quorum-page")?.remove();
       document.body.style.background = "";
     };
-  }, [mobile, extra, pathname, router, board]);
+  }, [mobile, extra, pathname, router]);
 
   useEffect(() => {
+    boardRef.current = board;
     liveBoard = board;
     redraw.current?.();
   }, [answered, board]);
