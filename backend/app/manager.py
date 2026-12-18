@@ -36,6 +36,7 @@ manager = Agent(
         "Answer only from tool results. Never invent ids, statuses, or answers. "
         "Call get_board before you answer or change anything. "
         "Call get_health when the user asks who is online, stuck, or disconnected. "
+        "Read the board brief: names, statuses, and ids are already labelled. Do not ask for a second dump. "
         "Background agents learn about your changes through their MCP tools, not from this chat. "
         "answer_question is what their ask_question call is waiting on. "
         "answered_by must be a person id from the board. If the question lists options, use one of those strings. "
@@ -43,7 +44,9 @@ manager = Agent(
         "create_task adds work. Pass assignee_id and agent_id together when someone should own it. "
         "send_note comes back to that agent as team_notes on their next MCP call. "
         "Do not claim an agent finished the work. If two actions fit, ask the user. "
-        "Reply in short plain sentences."
+        "Reply in short markdown. Start with one sentence. "
+        "When you mention more than one person, task, or agent, use a bullet list. "
+        "Bold each person or agent name. Do not include ids or JSON in the reply."
     ),
 )
 
@@ -75,16 +78,88 @@ def _run(fn):
         return _fail(exc)
 
 
+def _board_brief() -> str:
+    """Compact board the manager can scan without reading raw JSON."""
+    view = db.get_project_view(PROJECT_ID)
+    people = {person.id: person.name for person in view.people}
+    agents = {agent.id: agent for agent in view.agents}
+    tasks = {task.id: task for task in view.tasks}
+    lines = [
+        f"{view.project.name} for {view.project.client}",
+        f"Client request: {view.project.client_request}",
+        "People (answered_by / assignee_id / author_id):",
+    ]
+    for person in view.people:
+        lines.append(f"- {person.name}: {person.id}")
+    lines.append("Agents (agent_id):")
+    for agent in view.agents:
+        owner = people.get(agent.owner_id, "unassigned") if agent.owner_id else "unassigned"
+        task = tasks[agent.current_task_id].title if agent.current_task_id in tasks else "none"
+        state = "online" if agent.online else "offline"
+        lines.append(
+            f"- {agent.name} ({agent.kind}) id={agent.id} owner={owner} {state} "
+            f"task={task} now={agent.now_doing or 'idle'}"
+        )
+    lines.append("Tasks (task_id):")
+    for task in view.tasks:
+        person = people.get(task.assignee_id, "unassigned") if task.assignee_id else "unassigned"
+        agent = agents.get(task.agent_id) if task.agent_id else None
+        agent_label = f"{agent.name} id={agent.id}" if agent else "no agent"
+        lines.append(
+            f"- {task.title} id={task.id} status={task.status} person={person} agent={agent_label}"
+        )
+        if task.summary:
+            lines.append(f"  summary: {task.summary}")
+    lines.append("Open questions (question_id):")
+    if not view.open_questions:
+        lines.append("- none")
+    for question in view.open_questions:
+        task = tasks.get(question.task_id)
+        lines.append(
+            f"- {question.text} id={question.id} task={task.title if task else question.task_id} "
+            f"options={question.options}"
+        )
+    return "\n".join(lines)
+
+
+def _health_brief() -> str:
+    report = db.agent_health_report()
+    lines = ["Agent health:"]
+    for agent in report.agents:
+        flags = []
+        if agent.online:
+            flags.append("online")
+        if agent.stale:
+            flags.append("stale")
+        if agent.disconnected_while_working:
+            flags.append("disconnected while working")
+        lines.append(
+            f"- {agent.name} ({agent.kind}) {', '.join(flags) or 'offline'} "
+            f"task_status={agent.task_status or 'none'} now={agent.now_doing or 'idle'}"
+        )
+    if report.stuck_tasks:
+        lines.append("Stuck tasks:")
+        for task in report.stuck_tasks:
+            lines.append(f"- {task.title} status={task.status}")
+    return "\n".join(lines)
+
+
 @manager.tool_plain
 def get_board() -> str:
-    """Current project, people, agents, tasks, open questions, and recent events."""
-    return _run(lambda: db.get_project_view(PROJECT_ID))
+    """Current project, people, agents, tasks, and open questions, as a short labelled brief."""
+    try:
+        return _board_brief()
+    except (HTTPException, ValidationError, ValueError) as exc:
+        return _fail(exc)
 
 
 @manager.tool_plain
 def get_health() -> str:
     """Agents that are online, stale, or disconnected while a task is still open."""
-    return _run(db.agent_health_report)
+    try:
+        return _health_brief()
+    except (HTTPException, ValidationError, ValueError) as exc:
+        return _fail(exc)
 
 
 @manager.tool_plain

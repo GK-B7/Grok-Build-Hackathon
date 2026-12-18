@@ -14,6 +14,24 @@ only sleeps.
 The agents, tokens and tasks come from the Supabase seed. The plans, lines and
 findings are in `personas.py`.
 
+## Autopilot (default)
+
+So the demo never stalls waiting for someone, the runner starts in autopilot:
+
+- An idle agent gets work right away: first its owner's unassigned task (Lena's
+  "Test with 50 real tenant emails"), then the next task from its backlog in
+  `personas.py`. When the backlog runs out it starts again as "(round 2)".
+- Agents don't ask new questions. They make the call with the first option and
+  report it ("Decided myself so the work keeps moving").
+- A question already open for an agent (Sara's seeded one) stays on the board
+  for 20 seconds (`--answer-after`), then is answered with its first option.
+  Answer it yourself in the UI before then to show the key moment.
+
+The autopilot hands out tasks and answers through the same REST API as the web
+app (`API_URL`, by default `MCP_URL` without `/mcp`). For the original demo,
+where agents ask and wait for the team, use `--interactive` or
+`DEMO_AUTOPILOT=0`.
+
 ## How it works
 
 - Each agent is a `pydantic_ai.Agent` with an `MCPToolset` pointed at
@@ -44,6 +62,7 @@ uv run python run_agents.py              # Tom, Sara and Lena at demo pace
 uv run python run_agents.py --speed 3    # rehearsal
 uv run python run_agents.py --only lena --only sara
 uv run python run_agents.py --once       # stop each agent after one task
+uv run python run_agents.py --interactive  # agents ask the team and wait
 XAI_API_KEY=... uv run python run_agents.py --model xai:grok-4-1-fast-non-reasoning
 ```
 

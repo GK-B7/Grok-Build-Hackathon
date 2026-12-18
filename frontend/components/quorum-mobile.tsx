@@ -2,6 +2,7 @@
 
 import { useEffect, useState, type ReactNode } from "react";
 import Link from "next/link";
+import { onlineText } from "@/lib/board";
 import { PROJECT_TASKS, PROJECTS as PROJECT_DATA, personBySlug, projectBySlug } from "@/lib/quorum-routes";
 
 type Tab = "overview" | "projects" | "tasks" | "team";
@@ -30,7 +31,7 @@ const FEED = [
   ["13:05", "Client request received from Lindenhof Property Management"],
 ];
 
-export function QuorumMobile({ answered, onAnswer, pathname = "/" }: { answered: boolean; onAnswer: (text: string) => void; pathname?: string }) {
+export function QuorumMobile({ answered, onAnswer, pathname = "/", online = 0 }: { answered: boolean; onAnswer: (text: string) => void; pathname?: string; online?: number }) {
   const [picked, setPicked] = useState<Tab | null>(null);
   const tab = picked ?? tabFromPath(pathname);
   const [menu, setMenu] = useState(false);
@@ -66,8 +67,8 @@ export function QuorumMobile({ answered, onAnswer, pathname = "/" }: { answered:
         <div style={{ fontSize: 20, fontWeight: 800, letterSpacing: "-0.5px" }}>Quorum</div>
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
           <span style={{ fontSize: 12, color: "#5F6168", display: "flex", alignItems: "center", gap: 6 }}>
-            <span style={{ width: 8, height: 8, borderRadius: "50%", background: "#3F8A5C" }} />
-            3 online
+            <span style={{ width: 8, height: 8, borderRadius: "50%", background: online ? "#3F8A5C" : "#C9CCCF" }} />
+            {onlineText(online)}
           </span>
           <button type="button" aria-label="Menu" onClick={() => setMenu(true)} style={{ width: 44, height: 44, border: 0, background: "transparent", borderRadius: 12, display: "flex", alignItems: "center", justifyContent: "center" }}>
             <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#18181B" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" /></svg>

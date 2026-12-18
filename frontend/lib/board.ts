@@ -8,6 +8,8 @@ export type BoardTask = {
   agent: string;
   st: TaskStatus;
   note: string;
+  /** An agent is running and working on this task right now. */
+  live: boolean;
 };
 
 export type BoardAgent = {
@@ -24,6 +26,7 @@ export type BoardAgent = {
 
 export type BoardEvent = {
   id: string;
+  taskId: string | null;
   time: string;
   text: string;
   color: string;
@@ -63,6 +66,12 @@ const EVENT_COLOR: Record<ProjectView["recent_events"][number]["type"], string> 
   answer: "#5E8A6B",
 };
 
+/** Header text for how many agents are running right now. */
+export function onlineText(count: number) {
+  if (count === 0) return "No agents online";
+  return `${count} agent${count === 1 ? "" : "s"} online`;
+}
+
 export function boardFrom(view: ProjectView): Board {
   const personName = (id: string | null | undefined) =>
     lookupName(view.people, view.agents, id) ?? "Unassigned";
@@ -77,6 +86,7 @@ export function boardFrom(view: ProjectView): Board {
       person,
       agent: agent ? kindLabel(agent.kind) : "no agent",
       st: task.status,
+      live: Boolean(agent?.online) && task.status === "in_progress",
       note:
         task.status === "needs_input"
           ? `Needs input from ${person}`
@@ -118,6 +128,7 @@ export function boardFrom(view: ProjectView): Board {
     const detail = eventDetail(event.payload);
     return {
       id: String(event.id),
+      taskId: event.task_id ?? null,
       time: formatWhen(event.created_at).split(", ").pop() ?? "",
       text: detail ? `${who}: ${detail}` : `${who}: ${event.type.replaceAll("_", " ")}`,
       color: EVENT_COLOR[event.type],

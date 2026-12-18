@@ -2,14 +2,16 @@
 
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { usePathname, useRouter } from "next/navigation";
-import type { Board, BoardTask } from "@/lib/board";
+import { onlineText, type Board, type BoardTask } from "@/lib/board";
 import data from "@/lib/quorum-data.json";
 import { QuorumMobile } from "@/components/quorum-mobile";
 import { QuorumExtra } from "@/components/quorum-extra";
 import { designPage, extraKind, hashToPath } from "@/lib/quorum-routes";
-import { answerFor, applyFixes, closeOpenDialog, focusDialog, memberFromName, type PingMember, type QuoTurn } from "@/lib/quorum-fixes";
+import { applyFixes, closeOpenDialog, focusDialog, memberFromName, type PingMember, type QuoTurn } from "@/lib/quorum-fixes";
 
 type Scope = Record<string, unknown>;
+
+export type ChatTurn = { role: "user" | "manager"; text: string };
 
 type DesignPage = {
   css: string;
@@ -29,12 +31,28 @@ type DesignData = {
 const design = data as DesignData;
 
 let liveBoard: Board | null = null;
+let liveTurns: ChatTurn[] = [];
+let liveSending = false;
+let liveAsk: ((text: string) => void) | null = null;
+
+const MANAGER_PROMPTS = [
+  "Who is working on what?",
+  "Where are we stuck?",
+  "Which agents is Tom running?",
+  "Lindenhof status in 3 sentences",
+];
 
 const PERSON_COLOR: Record<string, string> = {
   Lena: "#1E4954",
   Tom: "#5B6B82",
   Sara: "#8A6A4F",
 };
+
+const OFFLINE_CHIP: [string, string, string] = ["#EEEEF0", "#8A8F94", "Offline"];
+const OFFLINE_NOW = "Agent is not running";
+const LIVE = "#5E8A6B";
+const LIVE_RING = `0 0 0 2px ${LIVE}`;
+const IDLE_DOT = "#C9CCCF";
 
 const STATUS_CHIP: Record<BoardTask["st"], [string, string, string]> = {
   up_next: ["#EEEEF0", "#48484A", "Up next"],
@@ -45,7 +63,16 @@ const STATUS_CHIP: Record<BoardTask["st"], [string, string, string]> = {
 
 function questionFields(board: Board) {
   const question = board.question;
+  const online = board.agents.filter((agent) => agent.online).length;
   return {
+    onlineCount: online,
+    av: Object.fromEntries(
+      ["Lena", "Tom", "Sara"].map((owner) => {
+        const up = board.agents.some((agent) => agent.owner === owner && agent.online);
+        return [owner[0], { dot: up ? LIVE : IDLE_DOT, op: up ? 1 : 0.4 }];
+      }),
+    ),
+    onlineText: onlineText(online),
     questionText: question?.text ?? "No open question.",
     questionMeta: question
       ? `${question.asker} asks ${question.askedOf} · ${question.taskTitle}`
@@ -70,6 +97,7 @@ function questionFields(board: Board) {
 function taskCard(task: BoardTask) {
   const chip = STATUS_CHIP[task.st];
   return {
+    id: task.id,
     title: task.title,
     person: task.person,
     agent: task.agent,
@@ -78,8 +106,32 @@ function taskCard(task: BoardTask) {
     note: task.note,
     noteBg: chip[0],
     noteFg: chip[1],
-    shadow: task.st === "needs_input" ? "0 0 0 2px #C98A2B" : "0 1px 2px rgba(0,0,0,.06)",
+    shadow: task.st === "needs_input" ? "0 0 0 2px #C98A2B" : task.live ? LIVE_RING : "0 1px 2px rgba(0,0,0,.06)",
   };
+}
+
+/** The task picked on the board, from /tasks?task=<id>. */
+function selectedTask(board: Board) {
+  if (typeof window === "undefined") return undefined;
+  const id = new URLSearchParams(window.location.search).get("task");
+  return id ? board.tasks.find((task) => task.id === id) : undefined;
+}
+
+function agentOnline(agent: Board["agents"][number] | undefined) {
+  if (!agent) return "No agent";
+  return agent.online ? `Yes · ${agent.seen}` : `No · last seen ${agent.seen}`;
+}
+
+function taskEvents(events: Board["events"]) {
+  return events.map((event) => {
+    const split = event.text.split(": ");
+    return {
+      t: event.time,
+      who: split.length > 1 ? split[0] : "Project",
+      text: split.length > 1 ? split.slice(1).join(": ") : event.text,
+      c: event.color,
+    };
+  });
 }
 
 function applyBoard(name: string, vals: Scope, board: Board | null): Scope {
@@ -91,13 +143,15 @@ function applyBoard(name: string, vals: Scope, board: Board | null): Scope {
       ...vals,
       ...shared,
       team: board.agents.map((agent) => {
-        const chip = STATUS_CHIP[agent.status];
+        const chip = agent.online ? STATUS_CHIP[agent.status] : OFFLINE_CHIP;
         return {
           name: agent.owner,
           initial: agent.owner[0] ?? "?",
           color: PERSON_COLOR[agent.owner] ?? "#1E4954",
           agent: agent.kind,
-          doing: agent.now,
+          doing: agent.online ? agent.now : OFFLINE_NOW,
+          dot: agent.online ? LIVE : IDLE_DOT,
+          ring: agent.online ? LIVE_RING : "none",
           bg: chip[0],
           fg: chip[1],
           status: chip[2],
@@ -124,14 +178,39 @@ function applyBoard(name: string, vals: Scope, board: Board | null): Scope {
       agents: board.agents.map((agent) => ({
         kind: agent.kind,
         owner: agent.owner,
-        dot: agent.online ? "#5E8A6B" : "#C9CCCF",
+        dot: agent.online ? LIVE : IDLE_DOT,
+        ring: agent.online ? LIVE_RING : "none",
         task: agent.task,
-        now: agent.now,
+        now: agent.online ? agent.now : OFFLINE_NOW,
         seen: agent.seen,
       })),
     };
   }
   if (name === "Aufgabe") {
+    const picked = selectedTask(board);
+    if (picked) {
+      const chip = STATUS_CHIP[picked.st];
+      const agent = board.agents.find((item) => item.taskId === picked.id);
+      const asks = board.question?.taskId === picked.id;
+      return {
+        ...vals,
+        ...shared,
+        taskTitle: picked.title,
+        taskMeta: `${picked.person} with ${picked.agent}`,
+        open: asks,
+        showQ: asks,
+        stLabel: chip[2],
+        stBg: chip[0],
+        stFg: chip[1],
+        agentOnline: agentOnline(agent),
+        nowText: agent
+          ? `${agent.kind}: “${agent.online ? agent.now : OFFLINE_NOW}”`
+          : picked.st === "done"
+            ? "This task is done."
+            : "No agent is working on this task.",
+        events: taskEvents(board.events.filter((event) => event.taskId === picked.id)),
+      };
+    }
     const focus = board.question
       ? board.agents.find((agent) => agent.task === board.question?.taskTitle)
       : board.agents.find((agent) => agent.task !== "No task");
@@ -141,61 +220,32 @@ function applyBoard(name: string, vals: Scope, board: Board | null): Scope {
       stLabel: board.question ? "Needs input" : "In progress",
       stBg: board.question ? "#F3E9D6" : "#DEE3E2",
       stFg: board.question ? "#7A4E12" : "#1E4954",
+      agentOnline: agentOnline(focus),
       nowText: focus ? `${focus.kind}: “${focus.now}”` : "No agent is waiting.",
-      events: board.events.map((event) => {
-        const split = event.text.split(": ");
-        return {
-          t: event.time,
-          who: split.length > 1 ? split[0] : "Project",
-          text: split.length > 1 ? split.slice(1).join(": ") : event.text,
-          c: event.color,
-        };
-      }),
+      events: taskEvents(board.events),
     };
   }
   if (name === "Manager") {
-    const asked = String(vals.asked ?? "");
-    let intro = "The people and agents on this project:";
-    let rows = board.agents.map((agent) => ({
-      a: `${agent.owner} · ${agent.kind}`,
-      b: `${agent.task}. ${agent.now}`,
-      c: agent.online ? "#1E4954" : "#8A8F94",
-              href: "/projects/lindenhof",
-    }));
-    if (asked.startsWith("Where")) {
-      intro = board.question ? "One spot needs a person right now:" : "Nothing is waiting on a person.";
-      rows = [
-        ...(board.question
-          ? [{
-              a: `${board.question.taskTitle} (${board.question.askedOf}, ${board.question.asker})`,
-              b: board.question.text,
-              c: "#C98A2B",
-              href: "/tasks",
-            }]
-          : []),
-        ...board.tasks
-          .filter((task) => task.st === "up_next")
-          .map((task) => ({
-            a: task.title,
-            b: `${task.person} · ${task.agent}`,
-            c: "#8A8F94",
-              href: "/projects/lindenhof",
-          })),
-      ];
-    } else if (asked.startsWith("Tom")) {
-      const tom = board.agents.filter((agent) => agent.owner === "Tom");
-      intro = tom.length ? "Tom's agents:" : "Tom has no agent on this project.";
-      rows = tom.map((agent) => ({
-        a: agent.kind,
-        b: `${agent.online ? "Online" : "Offline"} · ${agent.task} · ${agent.now}`,
-        c: agent.online ? "#5E8A6B" : "#C9CCCF",
-              href: "/projects/lindenhof",
-      }));
-    } else if (asked.includes("status")) {
-      intro = `${board.projectName} for ${board.client}: ${board.done} of ${board.total} tasks done.`;
-      rows = [{ a: "Open project", b: board.clientRequest, c: "#1E4954", href: "/projects/lindenhof" }];
-    }
-    return { ...vals, ...shared, intro, rows, hasAction: Boolean(board.question) && asked.startsWith("Where") };
+    const lastUser = [...liveTurns].reverse().find((turn) => turn.role === "user");
+    const lastManager = [...liveTurns].reverse().find((turn) => turn.role === "manager");
+    const intro = liveSending
+      ? "Reading tasks, agents, and open questions…"
+      : (lastManager?.text ??
+        "Ask about status, people, or agents. I can also answer a question, assign a task, or leave a note.");
+    return {
+      ...vals,
+      ...shared,
+      asked: lastUser?.text ?? "Ask a question",
+      intro,
+      rows: [],
+      hasAction: false,
+      qs: MANAGER_PROMPTS.map((label) => ({
+        label,
+        bg: lastUser?.text === label ? "#1A1C21" : "#EAEAEC",
+        fg: lastUser?.text === label ? "#fff" : "#1A1C21",
+        pick: () => liveAsk?.(label),
+      })),
+    };
   }
   if (name === "Kunde") {
     const mark: Record<BoardTask["st"], [string, string, string, string]> = {
@@ -204,91 +254,14 @@ function applyBoard(name: string, vals: Scope, board: Board | null): Scope {
       needs_input: ["#C98A2B", "#7A4E12", "Waiting for a decision", "?"],
       up_next: ["#C9CCCF", "#6A6F74", "Up next", ""],
     };
-    const steps = board.tasks.map((task) => {
-      const style = mark[task.st];
-      return { title: task.title, bg: style[0], fg: style[1], label: style[2], mark: style[3] };
-    });
-    const options = board.question?.options ?? [];
-    const live = {
-      request: board.clientRequest,
-      steps,
-      q: board.question?.text ?? "",
-      qFrom: board.question?.askedOf ?? "Sara",
-      a1: options[0] ?? "",
-      a2: options[1] ?? "",
-      hasQ: Boolean(board.question),
-      answered: !board.question,
-      showQ: Boolean(board.question),
-      doneText: `${board.done} of ${board.total} steps done`,
-      pct: board.progress,
-    };
-    const clients = Array.isArray(vals.clients)
-      ? (vals.clients as Scope[]).map((client, index) =>
-          index === 0 ? { ...client, hasQ: live.hasQ, pct: live.pct, doneText: live.doneText } : client,
-        )
-      : vals.clients;
-    const cur =
-      vals.cur && typeof vals.cur === "object" && String((vals.cur as Scope).slug ?? "") === "lindenhof"
-        ? { ...(vals.cur as Scope), ...live }
-        : vals.cur;
-    const openQ = Array.isArray(clients)
-      ? (clients as Scope[]).filter((client) => client.hasQ).length
-      : vals.openQ;
     return {
       ...vals,
       ...shared,
-      clients,
-      cur,
-      openQ,
       done: !board.question,
-      steps,
-    };
-  }
-  if (name === "Projekte") {
-    const statusKey: Record<BoardTask["st"], string> = {
-      up_next: "up",
-      in_progress: "prog",
-      needs_input: "input",
-      done: "done",
-    };
-    const chip: Record<BoardTask["st"], [string, string, string]> = {
-      up_next: ["Up next", "#8A8F94", "#565B60"],
-      in_progress: ["In progress", "#1E4954", "#1E4954"],
-      needs_input: ["Needs input", "#C98A2B", "#7A4E12"],
-      done: ["Done", "#5E8A6B", "#2F5A3D"],
-    };
-    const liveTasks = board.tasks.map((task) => {
-      const tone = chip[task.st];
-      return {
-        title: task.title,
-        person: task.person,
-        agent: task.agent,
-        initial: task.person[0] ?? "?",
-        color: PERSON_COLOR[task.person] ?? "#1E4954",
-        status: tone[0],
-        dot: tone[1],
-        fg: tone[2],
-        ring: task.st === "needs_input" ? "0 0 0 2px #C98A2B" : "0 0 0 1px #EAEAEC",
-        note: task.note,
-        hasNote: Boolean(task.note),
-        s: statusKey[task.st],
-      };
-    });
-    const patch = (project: Scope) => {
-      if (!String(project.client ?? "").includes("Lindenhof")) return project;
-      return {
-        ...project,
-        title: board.projectName === "Email module" ? project.title : board.projectName,
-        tasks: liveTasks,
-        pct: board.progress,
-        doneText: `${board.done} of ${board.total} tasks done`,
-        hasQ: Boolean(board.question),
-      };
-    };
-    return {
-      ...vals,
-      ...shared,
-      shown: Array.isArray(vals.shown) ? (vals.shown as Scope[]).map(patch) : vals.shown,
+      steps: board.tasks.map((task) => {
+        const style = mark[task.st];
+        return { title: task.title, bg: style[0], fg: style[1], label: style[2], mark: style[3] };
+      }),
     };
   }
   return { ...vals, ...shared };
@@ -497,6 +470,102 @@ function morph(current: Node, next: Node) {
 
 let afterRender: ((root: HTMLElement | ShadowRoot) => void) | null = null;
 
+function appendInline(parent: HTMLElement, text: string) {
+  for (const part of text.split(/(\*\*[^*]+\*\*)/g)) {
+    if (!part) continue;
+    if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
+      const strong = document.createElement("strong");
+      strong.textContent = part.slice(2, -2);
+      parent.appendChild(strong);
+    } else {
+      parent.appendChild(document.createTextNode(part));
+    }
+  }
+}
+
+function fillReply(target: HTMLElement, text: string) {
+  target.replaceChildren();
+  const lines = text.replace(/\r/g, "").split("\n");
+  let list: HTMLUListElement | null = null;
+  const flush = () => {
+    if (!list) return;
+    target.appendChild(list);
+    list = null;
+  };
+  for (const line of lines) {
+    const bullet = line.match(/^\s*(?:[-*•]|\d+\.)\s+(.*)$/);
+    if (bullet) {
+      if (!list) {
+        list = document.createElement("ul");
+        list.style.cssText = "margin:8px 0 0;padding:0 0 0 18px;display:flex;flex-direction:column;gap:6px";
+      }
+      const item = document.createElement("li");
+      item.style.cssText = "font-size:14px;line-height:1.45";
+      appendInline(item, bullet[1]);
+      list.appendChild(item);
+      continue;
+    }
+    flush();
+    if (!line.trim()) continue;
+    const paragraph = document.createElement("p");
+    paragraph.style.cssText = "margin:8px 0 0;font-size:14px;line-height:1.45";
+    appendInline(paragraph, line.trim());
+    target.appendChild(paragraph);
+  }
+  flush();
+  const first = target.firstElementChild as HTMLElement | null;
+  if (first) first.style.marginTop = "0";
+}
+
+function bubble(role: "user" | "manager", text: string) {
+  const wrap = document.createElement("div");
+  wrap.style.cssText = role === "user"
+    ? "align-self:flex-end;max-width:86%;background:#1A1C21;color:#fff;padding:10px 14px;border-radius:18px 18px 4px 18px;font-size:15px;line-height:1.4"
+    : "align-self:stretch;background:#fff;border-radius:18px 18px 18px 4px;padding:14px 16px;box-shadow:0 1px 3px rgba(0,0,0,.06)";
+  if (role === "user") wrap.textContent = text;
+  else fillReply(wrap, text);
+  return wrap;
+}
+
+function paintChat(root: HTMLElement | ShadowRoot) {
+  const wrap = [...root.children].find((node) => node instanceof HTMLElement && node.tagName === "DIV") as HTMLElement | undefined;
+  const scroll = wrap?.children[1] as HTMLElement | undefined;
+  const asked = scroll?.children[2] as HTMLElement | undefined;
+  const card = scroll?.children[3] as HTMLElement | undefined;
+  if (!scroll || !asked || !card) return;
+  asked.style.display = "none";
+  card.replaceChildren();
+  card.style.cssText = "display:flex;flex-direction:column;gap:10px;background:transparent;box-shadow:none;padding:0";
+  if (liveTurns.length === 0 && !liveSending) {
+    card.appendChild(bubble("manager", "Ask about status, people, or agents. I can also answer a question, assign a task, or leave a note."));
+  }
+  for (const turn of liveTurns) card.appendChild(bubble(turn.role, turn.text));
+  if (liveSending) {
+    const wait = document.createElement("div");
+    wait.style.cssText = "align-self:stretch;background:#fff;border-radius:18px 18px 18px 4px;padding:14px 16px;box-shadow:0 1px 3px rgba(0,0,0,.06);display:flex;align-items:center;gap:10px;color:#6A6F74;font-size:14px";
+    const dots = document.createElement("span");
+    dots.setAttribute("aria-hidden", "true");
+    dots.style.cssText = "display:inline-flex;gap:4px";
+    for (let i = 0; i < 3; i++) {
+      const dot = document.createElement("span");
+      dot.style.cssText = `width:6px;height:6px;border-radius:50%;background:#1E4954;opacity:.35;animation:mgrdot 1s ${i * 0.15}s ease-in-out infinite`;
+      dots.appendChild(dot);
+    }
+    const label = document.createElement("span");
+    label.textContent = "Reading tasks, agents, and open questions…";
+    wait.append(dots, label);
+    card.appendChild(wait);
+  }
+  if (!root.querySelector("#mgr-chat-style")) {
+    const style = document.createElement("style");
+    style.id = "mgr-chat-style";
+    style.textContent = "@keyframes mgrdot{50%{opacity:1;transform:translateY(-2px)}}";
+    root.appendChild(style);
+  }
+  const latestUser = [...card.children].reverse().find((node) => node instanceof HTMLElement && node.style.alignSelf === "flex-end") as HTMLElement | undefined;
+  scroll.scrollTop = latestUser ? Math.max(0, latestUser.offsetTop - 8) : scroll.scrollHeight;
+}
+
 function renderInto(name: string, inst: DCLogic & { renderVals?: () => Scope }, root: HTMLElement | ShadowRoot, withCss: boolean, onClick: (event: Event, el: Host) => void) {
   let vals: Scope = {};
   try {
@@ -514,6 +583,7 @@ function renderInto(name: string, inst: DCLogic & { renderVals?: () => Scope }, 
   const counter = { n: 0 };
   templateOf(name).content.childNodes.forEach((child) => proc(child, vals, frag, inst, counter, onClick));
   morph(root, frag);
+  if (name === "Manager") paintChat(root);
   root.querySelectorAll("*").forEach((node) => {
     const host = node as Host;
     if (!host.__kid) return;
@@ -547,6 +617,21 @@ function answerFromClick(event: Event) {
   return "";
 }
 
+function fieldById(id: string): HTMLInputElement | null {
+  const visit = (root: Document | ShadowRoot): HTMLInputElement | null => {
+    const direct = root.getElementById(id);
+    if (direct instanceof HTMLInputElement) return direct;
+    for (const node of Array.from(root.querySelectorAll("*"))) {
+      const shadow = (node as HTMLElement).shadowRoot;
+      if (!shadow) continue;
+      const found = visit(shadow);
+      if (found) return found;
+    }
+    return null;
+  };
+  return visit(document);
+}
+
 function subscribeMobile(onChange: () => void) {
   const media = window.matchMedia("(max-width: 800px)");
   media.addEventListener("change", onChange);
@@ -561,33 +646,52 @@ export function QuorumApp({
   board,
   answered,
   onAnswer,
+  turns,
+  sending,
+  onAsk,
 }: {
   board: Board;
   answered: boolean;
   onAnswer: (text: string) => void;
+  turns: ChatTurn[];
+  sending: boolean;
+  onAsk: (text: string) => void;
 }) {
   const mobile = useSyncExternalStore(subscribeMobile, mobileSnapshot, () => false);
   const pathname = usePathname() || "/";
   const router = useRouter();
+  liveBoard = board;
+  liveTurns = turns;
+  liveSending = sending;
+  liveAsk = onAsk;
   const stage = useRef<HTMLDivElement>(null);
   const answeredRef = useRef(answered);
   const answerRef = useRef(onAnswer);
-  const boardRef = useRef(board);
+  const askRef = useRef(onAsk);
   const redraw = useRef<(() => void) | null>(null);
   const extra = extraKind(pathname);
   useEffect(() => {
     answeredRef.current = answered;
     answerRef.current = onAnswer;
-  }, [answered, onAnswer]);
+    askRef.current = onAsk;
+    liveAsk = onAsk;
+  }, [answered, onAnswer, onAsk]);
 
   useEffect(() => {
     const next = hashToPath(window.location.hash);
     if (next) router.replace(next);
   }, [router]);
 
+  // Declared before the build effect so the first build already has live data.
+  useEffect(() => {
+    liveBoard = board;
+    liveTurns = turns;
+    liveSending = sending;
+    redraw.current?.();
+  }, [answered, board, turns, sending]);
+
   useEffect(() => {
     if (mobile || extra) return;
-    liveBoard = boardRef.current;
     const root = stage.current;
     if (!root) return;
     let inst: (DCLogic & { renderVals?: () => Scope }) | null = null;
@@ -614,13 +718,11 @@ export function QuorumApp({
     }
 
     function openQuo(question: string) {
-      fix.quo = answerFor(question, answeredRef.current);
-      inst?.setState({ ov: "manager" });
+      askManager(question);
     }
 
     function askQuo(question: string) {
-      fix.quo = answerFor(question, answeredRef.current);
-      inst?.__render?.();
+      askManager(question);
     }
 
     function runFixes() {
@@ -675,6 +777,14 @@ export function QuorumApp({
       else window.scrollTo(0, 0);
     }
 
+    function askManager(text: string, input?: HTMLInputElement | null) {
+      const value = text.trim();
+      if (!value || liveSending) return;
+      inst?.setState({ ov: "manager" });
+      if (input) input.value = "";
+      askRef.current(value);
+    }
+
     function onDocClick(event: MouseEvent) {
       const path = event.composedPath();
       const button = path.find((node) => node instanceof HTMLButtonElement) as HTMLButtonElement | undefined;
@@ -687,8 +797,8 @@ export function QuorumApp({
         fix.ping = memberFromName("Sara", answeredRef.current);
       }
       const chip = button ? (button.textContent || "").replace(/\s+/g, " ").trim() : "";
-      if (chip && ["Who is working on what?", "Where are we stuck?", "Which agents is Tom running?", "Lindenhof status in 3 sentences", "Ask Quo"].some((label) => chip.includes(label) || label === chip)) {
-        fix.quo = answerFor(chip === "Ask Quo" || chip.includes("your project manager") ? "Who is working on what?" : chip, answeredRef.current);
+      if (MANAGER_PROMPTS.includes(chip)) {
+        askManager(chip);
       }
       const link = path.find((node) => node instanceof HTMLAnchorElement) as HTMLAnchorElement | undefined;
       const href = link?.getAttribute("href") || "";
@@ -709,25 +819,47 @@ export function QuorumApp({
       closeOpenDialog(root);
     }
 
+    function onDocSubmit(event: Event) {
+      const form = event.composedPath().find((node) => node instanceof HTMLFormElement) as HTMLFormElement | undefined;
+      if (!form) return;
+      const ask = form.querySelector("#ask");
+      if (ask instanceof HTMLInputElement) {
+        event.preventDefault();
+        askManager(ask.value, ask);
+        return;
+      }
+      const manager = fieldById("m");
+      if (manager && (form.contains(manager) || event.composedPath().includes(manager))) {
+        event.preventDefault();
+        askManager(manager.value, manager);
+      }
+    }
+
+    function onDocKey(event: KeyboardEvent) {
+      if (event.key !== "Enter" || event.shiftKey) return;
+      const target = event.composedPath().find((node) => node instanceof HTMLInputElement) as HTMLInputElement | undefined;
+      if (!target || (target.id !== "ask" && target.id !== "m")) return;
+      event.preventDefault();
+      askManager(target.value, target);
+    }
+
     show();
     document.addEventListener("click", onDocClick, true);
+    document.addEventListener("submit", onDocSubmit);
+    document.addEventListener("keydown", onDocKey);
     window.addEventListener("keydown", onKey);
     return () => {
       afterRender = null;
       document.removeEventListener("click", onDocClick, true);
+      document.removeEventListener("submit", onDocSubmit);
+      document.removeEventListener("keydown", onDocKey);
       window.removeEventListener("keydown", onKey);
       document.getElementById("quorum-page")?.remove();
       document.body.style.background = "";
     };
   }, [mobile, extra, pathname, router]);
 
-  useEffect(() => {
-    boardRef.current = board;
-    liveBoard = board;
-    redraw.current?.();
-  }, [answered, board]);
-
-  if (mobile) return <QuorumMobile answered={answered} onAnswer={onAnswer} pathname={pathname} />;
+  if (mobile) return <QuorumMobile answered={answered} onAnswer={onAnswer} pathname={pathname} online={board.agents.filter((agent) => agent.online).length} />;
   if (extra) return <QuorumExtra pathname={pathname} answered={answered} />;
   return <div ref={stage} />;
 }
