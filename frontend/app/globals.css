@@ -1,26 +1,122 @@
 @import "tailwindcss";
 
-:root {
-  --background: #ffffff;
-  --foreground: #171717;
-}
-
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
+  --color-muted: var(--muted);
+  --color-line: var(--line);
+  --color-card: var(--card);
+  --color-pine: var(--pine);
+  --color-pine-soft: var(--pine-soft);
+  --color-clay: var(--clay);
+  --color-clay-soft: var(--clay-soft);
+  --color-sea: var(--sea);
+  --color-sea-soft: var(--sea-soft);
+  --color-done: var(--done);
+  --color-done-soft: var(--done-soft);
+  --color-online: var(--online);
+  --color-on-accent: var(--on-accent);
   --font-sans: var(--font-geist-sans);
+  --font-serif: var(--font-fraunces);
   --font-mono: var(--font-geist-mono);
+}
+
+:root {
+  --background: #f5f5f7;
+  --foreground: #1d1d1f;
+  --muted: #86868b;
+  --line: rgba(0, 0, 0, 0.08);
+  --card: #ffffff;
+  --pine: #0071e3;
+  --pine-soft: #e8f1fb;
+  --clay: #c93400;
+  --clay-soft: #fff4ee;
+  --sea: #0071e3;
+  --sea-soft: #e8f1fb;
+  --done: #248a3d;
+  --done-soft: #e8f6ec;
+  --online: #34c759;
+  --on-accent: #ffffff;
+  --radius: 1.25rem;
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.04), 0 10px 28px rgba(0, 0, 0, 0.06);
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  --font-serif: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+}
+
+html[data-look="paper"] {
+  --background: #f3efe6;
+  --foreground: #1c1915;
+  --muted: #6f675e;
+  --line: #e3dacb;
+  --card: #fbf8f2;
+  --pine: #1f4d3a;
+  --pine-soft: #e6efe9;
+  --clay: #8a4b12;
+  --clay-soft: #f8ead7;
+  --sea: #1e4660;
+  --sea-soft: #e4eef3;
+  --done: #3d5c32;
+  --done-soft: #e7efe3;
+  --online: #1f4d3a;
+  --on-accent: #fbf8f2;
+  --radius: 0.375rem;
+  --shadow: none;
+  --font-sans: var(--font-geist-sans), sans-serif;
+  --font-serif: var(--font-fraunces), serif;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
+    --background: #000000;
+    --foreground: #f5f5f7;
+    --muted: #98989d;
+    --line: rgba(255, 255, 255, 0.12);
+    --card: #1c1c1e;
+    --pine: #0a84ff;
+    --pine-soft: #0a2540;
+    --clay: #ff9f0a;
+    --clay-soft: #2c2416;
+    --sea: #0a84ff;
+    --sea-soft: #0a2540;
+    --done: #30d158;
+    --done-soft: #132416;
+    --online: #30d158;
+    --on-accent: #ffffff;
+    --shadow: none;
+  }
+
+  html[data-look="paper"] {
+    --background: #141311;
+    --foreground: #f3efe6;
+    --muted: #b7aea2;
+    --line: #2e2a24;
+    --card: #1c1a17;
+    --pine: #9dccb4;
+    --pine-soft: #1c2b24;
+    --clay: #e2b07a;
+    --clay-soft: #2c2218;
+    --sea: #9ec3d6;
+    --sea-soft: #1a2830;
+    --done: #b7c9a4;
+    --done-soft: #22281c;
+    --online: #9dccb4;
+    --on-accent: #141311;
+    --shadow: none;
   }
 }
 
 body {
   background: var(--background);
   color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  font-family: var(--font-sans), sans-serif;
+}
+
+html:not([data-look="paper"]) body {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  body {
+    transition: background-color 180ms ease, color 180ms ease;
+  }
 }

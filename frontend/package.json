@@ -4,6 +4,7 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
+    "room": "node server/index.mjs",
     "build": "next build",
     "start": "next start",
     "lint": "eslint"
@@ -11,7 +12,8 @@
   "dependencies": {
     "next": "16.5.3",
     "react": "19.3.1",
-    "react-dom": "19.3.1"
+    "react-dom": "19.3.1",
+    "ws": "^8.23.3"
   },
   "devDependencies": {
     "@tailwindcss/turbopack": "4.3.3",

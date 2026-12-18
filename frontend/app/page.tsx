@@ -1,22 +1,18 @@
-import { getProjectView } from "@/lib/api";
+import { Suspense } from "react";
+import { ProjectScreen } from "@/components/project-screen";
 
-const PROJECT_ID = "00000000-0000-0000-0000-000000000001";
-
-export default async function Home() {
-  const view = await getProjectView(PROJECT_ID);
-
+function ScreenFallback() {
   return (
-    <main>
-      <h1>{view.project.name}</h1>
-      <p>{view.project.client}</p>
-      <p>{view.project.client_request}</p>
-      <ul>
-        {view.tasks.map((task) => (
-          <li key={task.id}>
-            {task.title}: {task.status}
-          </li>
-        ))}
-      </ul>
+    <main className="flex h-screen items-center justify-center bg-[#F4F4F5] font-[family-name:var(--font-instrument)] text-sm text-[#6A6F74]">
+      Loading the project…
     </main>
+  );
+}
+
+export default function Home() {
+  return (
+    <Suspense fallback={<ScreenFallback />}>
+      <ProjectScreen />
+    </Suspense>
   );
 }
