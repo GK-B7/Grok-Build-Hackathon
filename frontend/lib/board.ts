@@ -63,6 +63,12 @@ const EVENT_COLOR: Record<ProjectView["recent_events"][number]["type"], string> 
   answer: "#5E8A6B",
 };
 
+/** Header text for how many agents are running right now. */
+export function onlineText(count: number) {
+  if (count === 0) return "No agents online";
+  return `${count} agent${count === 1 ? "" : "s"} online`;
+}
+
 export function boardFrom(view: ProjectView): Board {
   const personName = (id: string | null | undefined) =>
     lookupName(view.people, view.agents, id) ?? "Unassigned";

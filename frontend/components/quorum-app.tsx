@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { usePathname, useRouter } from "next/navigation";
-import type { Board, BoardTask } from "@/lib/board";
+import { onlineText, type Board, type BoardTask } from "@/lib/board";
 import data from "@/lib/quorum-data.json";
 import { QuorumMobile } from "@/components/quorum-mobile";
 import { QuorumExtra } from "@/components/quorum-extra";
@@ -36,6 +36,9 @@ const PERSON_COLOR: Record<string, string> = {
   Sara: "#8A6A4F",
 };
 
+const OFFLINE_CHIP: [string, string, string] = ["#EEEEF0", "#8A8F94", "Offline"];
+const OFFLINE_NOW = "Agent is not running";
+
 const STATUS_CHIP: Record<BoardTask["st"], [string, string, string]> = {
   up_next: ["#EEEEF0", "#48484A", "Up next"],
   in_progress: ["#DEE3E2", "#1E4954", "In progress"],
@@ -45,7 +48,10 @@ const STATUS_CHIP: Record<BoardTask["st"], [string, string, string]> = {
 
 function questionFields(board: Board) {
   const question = board.question;
+  const online = board.agents.filter((agent) => agent.online).length;
   return {
+    onlineCount: online,
+    onlineText: onlineText(online),
     questionText: question?.text ?? "No open question.",
     questionMeta: question
       ? `${question.asker} asks ${question.askedOf} · ${question.taskTitle}`
@@ -91,13 +97,13 @@ function applyBoard(name: string, vals: Scope, board: Board | null): Scope {
       ...vals,
       ...shared,
       team: board.agents.map((agent) => {
-        const chip = STATUS_CHIP[agent.status];
+        const chip = agent.online ? STATUS_CHIP[agent.status] : OFFLINE_CHIP;
         return {
           name: agent.owner,
           initial: agent.owner[0] ?? "?",
           color: PERSON_COLOR[agent.owner] ?? "#1E4954",
           agent: agent.kind,
-          doing: agent.now,
+          doing: agent.online ? agent.now : OFFLINE_NOW,
           bg: chip[0],
           fg: chip[1],
           status: chip[2],
@@ -126,7 +132,7 @@ function applyBoard(name: string, vals: Scope, board: Board | null): Scope {
         owner: agent.owner,
         dot: agent.online ? "#5E8A6B" : "#C9CCCF",
         task: agent.task,
-        now: agent.now,
+        now: agent.online ? agent.now : OFFLINE_NOW,
         seen: agent.seen,
       })),
     };
@@ -648,7 +654,7 @@ export function QuorumApp({
     redraw.current?.();
   }, [answered, board]);
 
-  if (mobile) return <QuorumMobile answered={answered} onAnswer={onAnswer} pathname={pathname} />;
+  if (mobile) return <QuorumMobile answered={answered} onAnswer={onAnswer} pathname={pathname} online={board.agents.filter((agent) => agent.online).length} />;
   if (extra) return <QuorumExtra pathname={pathname} answered={answered} />;
   return <div ref={stage} />;
 }
