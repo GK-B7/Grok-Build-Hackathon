@@ -1,0 +1,48 @@
+# Demo agents, one container each. They join the app's network and call
+# the MCP server at http://api:8000/mcp. Start the app first:
+#   docker compose up --build -d
+# Then, one agent per terminal (so each one's log is on its own screen):
+#   docker compose -f docker-compose.agents.yml up tom
+#   docker compose -f docker-compose.agents.yml up sara
+#   docker compose -f docker-compose.agents.yml up lena
+# Or all three in the background:
+#   docker compose -f docker-compose.agents.yml up -d
+# Settings (shell or .env): DEMO_SPEED (default 1), DEMO_MODEL (default scripted),
+# XAI_API_KEY / OPENAI_API_KEY / ANTHROPIC_API_KEY for a real model.
+name: btt-agents
+
+x-agent: &agent
+  build:
+    context: .
+    dockerfile: demo/Dockerfile
+  image: btt-demo-agent
+  tty: true
+  restart: "no"
+  networks: [btt]
+  env_file:
+    - path: .env
+      required: false
+  environment:
+    MCP_URL: ${AGENT_MCP_URL:-http://api:8000/mcp}
+    DEMO_MODEL: ${DEMO_MODEL:-}
+
+services:
+  tom:
+    <<: *agent
+    container_name: btt-agent-tom
+    command: ["--only", "tom", "--speed", "${DEMO_SPEED:-1}"]
+
+  sara:
+    <<: *agent
+    container_name: btt-agent-sara
+    command: ["--only", "sara", "--speed", "${DEMO_SPEED:-1}"]
+
+  lena:
+    <<: *agent
+    container_name: btt-agent-lena
+    command: ["--only", "lena", "--speed", "${DEMO_SPEED:-1}"]
+
+networks:
+  btt:
+    name: btt_default
+    external: true
