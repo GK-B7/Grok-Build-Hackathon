@@ -14,7 +14,7 @@ from fastmcp import Context, FastMCP
 from fastmcp.exceptions import ToolError
 
 from app import db
-from app.schemas import AskResult, MyTask, NextTaskResult, Ok, ProgressResult, TaskStatus
+from app.schemas import AskResult, MyTask, NextTaskResult, Ok, ProgressResult
 
 _auth_path = Path(__file__).with_name("auth.py")
 _auth_spec = importlib.util.spec_from_file_location("agent_auth", _auth_path)
@@ -90,16 +90,15 @@ async def get_my_task(ctx: Context) -> MyTask:
         "Call share_plan with 3 to 6 short steps, then start step 1 "
         "and call report_progress."
     )
-    if mine.task.status == TaskStatus.needs_input:
-        open_question = await asyncio.to_thread(db.open_question_for_task, mine.task.id)
-        if open_question is not None:
-            next_action = (
-                "You have an open question. Call ask_question with "
-                f"question_id={open_question.id} and wait for the answer."
-            )
+    if mine.question_id is not None:
+        next_action = (
+            "You have an open question. Call ask_question with "
+            f"question_id={mine.question_id} and wait for the answer."
+        )
     return MyTask(
         task=mine.task,
         client_request=mine.client_request,
+        question_id=mine.question_id,
         next_action=next_action,
         team_notes=notes,
     )
@@ -159,7 +158,7 @@ async def report_progress(
         )
     if plan_step is not None and not 1 <= plan_step <= len(agent.plan):
         raise ToolError(_plan_step_error(len(agent.plan)))
-    await asyncio.to_thread(db.set_now_doing, agent.id, short)
+    await asyncio.to_thread(db.set_now_doing, agent.id, short, detail.strip(), plan_step)
     notes = await _notes(agent.id)
     if notes:
         next_action = (

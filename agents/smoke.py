@@ -1,7 +1,7 @@
-"""Call the agent tools as Sara's OpenCode agent, then with a bad token.
+"""Call the agent tools as Lena, then as Sara, then with a bad token.
 
 Run the API first. MCP_URL defaults to http://localhost:8000/mcp.
-Sara's seeded token is sara-opencode. Any other token is unknown.
+Seeded tokens: grok-build-lena and sara-opencode. Any other token is unknown.
 """
 
 import asyncio
@@ -16,10 +16,22 @@ from fastmcp import Client
 MCP_URL = os.environ.get("MCP_URL", "http://localhost:8000/mcp")
 API_URL = MCP_URL.removesuffix("/").removesuffix("/mcp")
 SARA_TOKEN = os.environ.get("AGENT_TOKEN", "sara-opencode")
+LENA_TOKEN = "grok-build-lena"
 WRONG_TOKEN = "not-a-real-token"
+PROJECT_ID = "00000000-0000-0000-0000-000000000001"
+LENA_ID = "00000000-0000-0000-0000-000000000011"
 SARA_ID = "00000000-0000-0000-0000-000000000013"
+GROK_ID = "00000000-0000-0000-0000-000000000021"
 AGENT_ID = "00000000-0000-0000-0000-000000000023"
+DRAFTS_TASK_ID = "00000000-0000-0000-0000-000000000033"
 UP_NEXT_TASK_ID = "00000000-0000-0000-0000-000000000034"
+SARA_PLAN = [
+    "Read the knowledge base",
+    "Draft replies for repair requests",
+    "Ask Sara when a rule is missing",
+]
+PROGRESS_STEP = "Writing reply templates for repair requests"
+PROGRESS_DETAIL = "Repair requests need Sara's decision before a draft can promise a date."
 EXPECTED_TOOLS = {
     "get_my_task",
     "share_plan",
@@ -42,24 +54,68 @@ def _fail(message: str) -> None:
     raise SystemExit(1)
 
 
-def _rest(method: str, path: str, body: dict) -> dict:
+def _rest(method: str, path: str, body: dict | None = None) -> dict:
     request = urllib.request.Request(
         f"{API_URL}{path}",
-        data=json.dumps(body).encode(),
+        data=None if body is None else json.dumps(body).encode(),
         method=method,
-        headers={"content-type": "application/json"},
+        headers={} if body is None else {"content-type": "application/json"},
     )
     with urllib.request.urlopen(request) as response:
         return json.load(response)
 
 
-async def _rest_later(delay: float, method: str, path: str, body: dict) -> dict:
+def _project() -> dict:
+    return _rest("GET", f"/projects/{PROJECT_ID}")
+
+
+def _by_id(rows: list, row_id: str) -> dict:
+    for row in rows:
+        if row.get("id") == row_id:
+            return row
+    _fail(f"{row_id} missing from the project view")
+
+
+async def _rest_later(delay: float, method: str, path: str, body: dict | None = None) -> dict:
     await asyncio.sleep(delay)
     return await asyncio.to_thread(_rest, method, path, body)
 
 
+async def _lena() -> None:
+    created = await asyncio.to_thread(
+        _rest,
+        "POST",
+        f"/projects/{PROJECT_ID}/tasks",
+        {
+            "title": "Test with 50 real tenant emails",
+            "assignee_id": LENA_ID,
+            "agent_id": GROK_ID,
+        },
+    )
+    task_id = created["id"]
+    async with Client(MCP_URL, auth=LENA_TOKEN, timeout=60) as client:
+        mine = _data(await client.call_tool("get_my_task", {}, timeout=30))
+        task = mine.get("task") or {}
+        print(
+            f"lena get_my_task: status={task.get('status', 'none')} "
+            f"next_action={mine.get('next_action')}"
+        )
+        if task.get("id") != task_id or task.get("status") != "in_progress":
+            _fail(f"expected {task_id} in progress, got {task}")
+    view = await asyncio.to_thread(_project)
+    started = any(
+        event.get("type") == "status_changed"
+        and event.get("task_id") == task_id
+        and (event.get("payload") or {}).get("from") == "up_next"
+        and (event.get("payload") or {}).get("to") == "in_progress"
+        for event in view.get("recent_events") or []
+    )
+    if not started:
+        _fail("no status_changed event from up_next to in_progress")
+
+
 async def _run(token: str) -> None:
-    async with Client(MCP_URL, auth=token, timeout=120) as client:
+    async with Client(MCP_URL, auth=token, timeout=180) as client:
         tools = await client.list_tools()
         names = {tool.name for tool in tools}
         print("tools:", ", ".join(sorted(names)))
@@ -78,27 +134,25 @@ async def _run(token: str) -> None:
         plan = _data(
             await client.call_tool(
                 "share_plan",
-                {
-                    "steps": [
-                        "Read the knowledge base",
-                        "Draft replies for repair requests",
-                        "Ask Sara when a rule is missing",
-                    ]
-                },
+                {"steps": SARA_PLAN},
                 timeout=30,
             )
         )
         print(f"share_plan: status={plan.get('ok')} next_action={plan.get('next_action')}")
         if plan.get("ok") is not True:
             _fail("share_plan did not return ok")
+        view = await asyncio.to_thread(_project)
+        sara = _by_id(view["agents"], AGENT_ID)
+        if not any((event.get("payload") or {}).get("plan") == SARA_PLAN for event in sara.get("recent_updates") or []):
+            _fail(f"share_plan did not write the plan event: {sara.get('recent_updates')}")
 
         progress = _data(
             await client.call_tool(
                 "report_progress",
                 {
-                    "step": "Writing reply templates for repair requests",
-                    "detail": "Repair requests need Sara's decision before a draft can promise a date.",
-                    "plan_step": 1,
+                    "step": PROGRESS_STEP,
+                    "detail": PROGRESS_DETAIL,
+                    "plan_step": 2,
                 },
                 timeout=30,
             )
@@ -106,6 +160,16 @@ async def _run(token: str) -> None:
         print(f"report_progress: status=n/a next_action={progress.get('next_action')}")
         if not progress.get("next_action"):
             _fail("report_progress returned no next_action")
+        view = await asyncio.to_thread(_project)
+        sara = _by_id(view["agents"], AGENT_ID)
+        recorded = any(
+            (event.get("payload") or {}).get("step") == PROGRESS_STEP
+            and (event.get("payload") or {}).get("detail") == PROGRESS_DETAIL
+            and (event.get("payload") or {}).get("plan_step") == 2
+            for event in sara.get("recent_updates") or []
+        )
+        if not recorded:
+            _fail(f"progress missing from recent_updates: {sara.get('recent_updates')}")
 
         asked = _data(
             await client.call_tool(
@@ -144,7 +208,6 @@ async def _run(token: str) -> None:
                         "Write a reply draft",
                         "Only forward to the caretaker",
                     ],
-                    "question_id": question_id,
                 },
                 timeout=40,
             ),
@@ -166,8 +229,14 @@ async def _run(token: str) -> None:
         )
         if answer.get("status") != "answered" or answer.get("answer") != "Only forward to the caretaker":
             _fail(f"expected the caretaker answer, got {answer}")
+        if answer.get("question_id") != question_id:
+            _fail(f"second ask_question changed the question_id to {answer.get('question_id')}")
         if elapsed > 8:
             _fail(f"answer took {elapsed:.1f}s, expected about 5s")
+        view = await asyncio.to_thread(_project)
+        drafts = _by_id(view["tasks"], DRAFTS_TASK_ID)
+        if drafts.get("status") != "in_progress":
+            _fail(f"task after the answer is {drafts.get('status')}, expected in_progress")
 
         await asyncio.to_thread(
             _rest,
@@ -193,6 +262,18 @@ async def _run(token: str) -> None:
         )
         if "Keep replies under 120 words" not in note_texts:
             _fail(f"team_notes did not include the new note: {note_texts}")
+        view = await asyncio.to_thread(_project)
+        sara = _by_id(view["agents"], AGENT_ID)
+        delivered_note = next(
+            (
+                note
+                for note in sara.get("recent_notes") or []
+                if note.get("text") == "Keep replies under 120 words"
+            ),
+            None,
+        )
+        if delivered_note is None or not delivered_note.get("delivered_at"):
+            _fail(f"note was not delivered in recent_notes: {sara.get('recent_notes')}")
 
         delivered = _data(
             await client.call_tool(
@@ -242,13 +323,19 @@ async def _run(token: str) -> None:
         if "wait_for_next_task" not in (after.get("next_action") or ""):
             _fail("get_my_task after finish does not point to wait_for_next_task")
 
+        created = await asyncio.to_thread(
+            _rest,
+            "POST",
+            f"/projects/{PROJECT_ID}/tasks",
+            {"title": "Check the mailbox again", "assignee_id": SARA_ID},
+        )
         started = time.monotonic()
         waited, _assigned = await asyncio.gather(
             client.call_tool("wait_for_next_task", {}, timeout=40),
             _rest_later(
                 3,
                 "PATCH",
-                f"/tasks/{UP_NEXT_TASK_ID}",
+                f"/tasks/{created['id']}",
                 {"assignee_id": SARA_ID, "agent_id": AGENT_ID},
             ),
         )
@@ -276,6 +363,7 @@ async def _wrong_token() -> None:
 
 
 async def main() -> None:
+    await _lena()
     await _run(SARA_TOKEN)
     await _wrong_token()
     print("smoke ok")
