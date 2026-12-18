@@ -89,7 +89,7 @@ The agent instructions are in [`agents/AGENT_PROMPT.md`](agents/AGENT_PROMPT.md)
 
 - Docker, or Python 3.12 with [uv](https://docs.astral.sh/uv/) plus Node 22.
 - A Supabase project with [`supabase/migrations/0001_init.sql`](supabase/migrations/0001_init.sql) applied.
-- An xAI API key for the project manager. The API won't start without one.
+- An xAI API key (`XAI_API_KEY`) for the project manager chat. Everything else runs without it.
 
 Copy `.env.example` to `.env` and fill it in. Each line says which part reads it. The service-role key stays in the API and never goes to the browser.
 
