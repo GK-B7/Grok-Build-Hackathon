@@ -79,7 +79,7 @@ The agent instructions are in [`agents/AGENT_PROMPT.md`](agents/AGENT_PROMPT.md)
 
 ### The project manager
 
-`POST /chat` runs a Pydantic AI agent on Grok (xAI). It answers only from what its tools return:
+`POST /chat` runs a Pydantic AI agent on Grok (xAI). Open it from the overview's question box, a quick-access chip or **Ask Quo**. It answers only from what its tools return:
 - `get_board` and `get_health` to look at the project and who is online or stuck.
 - `create_task`, `update_task`, `answer_question` and `send_note` to act on it.
 

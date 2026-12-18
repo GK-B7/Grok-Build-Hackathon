@@ -69,6 +69,16 @@ export async function postChat(message: string): Promise<string> {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ message }),
   });
-  const body = await readJson<{ reply: string }>(response, "POST /chat");
+  if (!response.ok) {
+    let detail = `POST /chat failed (${response.status})`;
+    try {
+      const body = (await response.json()) as { detail?: unknown };
+      if (typeof body.detail === "string" && body.detail.trim()) detail = body.detail;
+    } catch {
+      /* keep the status text */
+    }
+    throw new Error(detail);
+  }
+  const body = (await response.json()) as { reply: string };
   return body.reply;
 }
